@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "My3D",
+    "slug": "My3D",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#0b1420"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "vn.my3d.tablet",
+      "permissions": []
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

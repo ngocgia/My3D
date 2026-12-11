@@ -1,0 +1,28 @@
+# Thư viện cài bằng npm
+node_modules/
+
+# Dữ liệu Expo và kết quả đóng gói
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Tệp sinh tự động và thông tin ký ứng dụng
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+/ios
+/android
+
+# Dữ liệu tạm và nhật ký
+.metro-health-check*
+*.log
+.DS_Store
+.env*.local
+*.tsbuildinfo
+/builds/
