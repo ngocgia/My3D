@@ -12,3 +12,8 @@ export function createSolidMesh(solid: Solid, selected = false) {
   mesh.userData.id = solid.id;
   return mesh;
 }
+export function viewDirection(view: string) {
+  return view === 'top' ? new THREE.Vector3(0, 1, .001).normalize()
+    : view === 'front' ? new THREE.Vector3(0, 0, 1)
+    : new THREE.Vector3(1, .8, 1).normalize();
+}

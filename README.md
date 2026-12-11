@@ -12,7 +12,7 @@ Yêu cầu Node.js 22 trở lên. Chạy `npm install`, `npm run build:viewport`
 - Xoay, thu phóng, di chuyển góc nhìn bằng cảm ứng; ba góc nhìn cố định.
 - Chọn trên hình hoặc danh sách; sửa kích thước, vị trí, nhân bản và xóa.
 - Hoàn tác và làm lại tối đa 50 bước trong phiên.
-- Tự lưu một dự án trên thiết bị; mở và xuất bản sao JSON định dạng `.my3d`; xuất STL.
+- Tự lưu một dự án khi chỉnh sửa và khi chuyển nền; mở và xuất bản sao JSON định dạng `.my3d`; xuất STL nhị phân theo trục Z hướng lên.
 - Thư viện dựng hình được đóng gói trong ứng dụng, không gọi CDN.
 
 ## Giới hạn hiện tại
@@ -26,3 +26,5 @@ Toàn bộ giao diện, chú thích do nhóm viết và thông điệp commit d�
 ## Phối hợp Antigravity
 
 Codex phụ trách mã nguồn chính. Nhiệm vụ rà soát ở `ANTIGRAVITY_TASK.md`, đã gửi qua lệnh `antigravity-ide chat`, yêu cầu Antigravity chỉ ghi kết quả vào `ANTIGRAVITY_REVIEW.md`. Chỉ xem là đã rà soát sau khi có tệp kết quả và đã đọc xác nhận. Không để hai tác nhân sửa cùng tệp đồng thời.
+
+Đã nhận và đối chiếu báo cáo Antigravity. Đợt sửa sau rà soát bổ sung xuất STL nhị phân trực tiếp, chuẩn hóa tệp nhập, lưu khi chuyển nền, thông điệp WebView có số thứ tự, góc nhìn mặt trên nhất quán, tái sử dụng hình học và render theo nhu cầu. Giao diện và hiệu năng trên tablet thực tế vẫn cần kiểm tra.
