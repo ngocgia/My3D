@@ -6,6 +6,8 @@
 
 Yêu cầu Node.js 22 trở lên. Chạy `npm install`, `npm run build:viewport`, rồi `npm start` và mở bằng Expo Go tương thích SDK 58. Để tạo bản Android: cài Android Studio cùng JDK, chạy `npm run android:build`. Bản APK phát hành cần cấu hình khóa ký riêng.
 
+Lần biên dịch đầu cần nhiều GB cho Gradle, Android SDK và NDK. Script đặt bộ nhớ đệm Gradle trong `.gradle-build` của dự án; nếu có SDK cục bộ trong `.android-sdk-work/sdk` thì ưu tiên sử dụng. Hai thư mục này được loại khỏi Git. Có thể chỉ định SDK và bộ nhớ đệm khác bằng `ANDROID_HOME` và `GRADLE_USER_HOME`.
+
 ## Bản đầu tiên
 
 - Tạo khối hộp và khối trụ theo kích thước milimét.
