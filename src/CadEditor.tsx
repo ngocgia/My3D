@@ -25,7 +25,7 @@ import {BinaryReceiver,encodeBase64,TRANSFER_CHUNK_BYTES} from './kernel/transfe
 import type {Step,Summary,PickInfo} from './kernel/replay';
 import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
-import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
+import {ProjectLibrary,type ProjectEntry,type VersionData,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
 import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
@@ -44,7 +44,7 @@ type Field=keyof typeof defaults;
 type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[];items?:ItemState;sketch?:SketchDraft};
 type Target={id:string;name:string};
 // projectId là dự án nhận kết quả lưu; opened tạo dự án mới chỉ khi dựng thành công.
-type Change={steps:Step[];future:Step[];save:boolean;projectId:string|null;opened?:Opened;switchTo?:Target};
+type Change={steps:Step[];future:Step[];save:boolean;projectId:string|null;restore?:VersionData;rollback?:boolean;formulaItems?:ItemState;opened?:Opened;switchTo?:Target};
 const labels={h2:'Khoảng phía ngược (mm)',value2:'Khoảng vát thứ hai (mm)',push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ lệ X',sy:'Tỷ lệ Y',sz:'Tỷ lệ Z',cx:'Tâm X',cy:'Tâm Y',cz:'Tâm Z',count2:'Số lượng hướng 2',spacing2:'Bước hướng 2',pangle:'Góc dãy (°)',poff:'Độ lệch mặt phẳng',pang:'Góc nghiêng (°)',qx:'X điểm',qy:'Y điểm',qz:'Z điểm',gap:'Độ lệch',copies:'Số bản',stepx:'Bước X',stepy:'Bước Y',dim:'Giá trị kích thước',slotw:'Bề rộng rãnh',len:'Chiều dài',offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
 const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
@@ -109,7 +109,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{post({type:'cadBoxMode',enabled:boxMode})},[boxMode]);
  useEffect(()=>{setMany(ids=>ids.filter(id=>rawBodies.some(b=>b.bodyId===id)&&!hidden.includes(id)))},[rawBodies,hidden]);
  useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden,ids:many})},[selected,pick,bodies,hidden,many]);
- function build(next:Step[],redo:Step[]=[],save=true,extra:{opened?:Opened;switchTo?:Target}={}){
+ function build(next:Step[],redo:Step[]=[],save=true,extra:{opened?:Opened;switchTo?:Target;restore?:VersionData;rollback?:boolean;formulaItems?:ItemState}={}){
    if(pending.current)return;
    if(JSON.stringify(next).length>MAX_LOCAL_CAD_CHARS){Alert.alert('Bản CAD vượt dung lượng lưu cục bộ. Hãy xuất tệp trước khi tạo bản mới.');lock(false);return}
    if(next.length>256){Alert.alert('Đã đạt giới hạn 256 bước');lock(false);return}
@@ -176,6 +176,17 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
        case 'cadBuilt':{
          const next=pending.current;if(!next)return;
          pending.current=null;
+         if(next.rollback){setPick(undefined);setBodies(m.bodies);lock(false);statusTo('Đã giữ nguyên dự án hiện tại');break}
+         let created:ProjectEntry|undefined;
+         try{
+           if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps,undefined,next.formulaItems);
+           if(next.restore&&next.projectId)await library.restoreVersion(next.projectId,next.restore);
+           if(next.opened)created=await library.create(next.opened.name,next.steps,true,next.opened);
+         }catch{
+           build(steps,future,false,{rollback:true});
+           Alert.alert('Không thể lưu dự án','Hãy kiểm tra dung lượng. My3D đang dựng lại bản trước khi thay đổi.',[{text:'Đóng'}]);
+           break;
+         }
          const list:Summary[]=m.bodies;
          isolate(null);setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
          select(list.find(b=>!bodies.some(old=>old.bodyId===b.bodyId))?.bodyId??list.find(b=>b.bodyId===selected)?.bodyId??list.at(-1)?.bodyId??'');
@@ -185,16 +196,23 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          if(tab===1&&op==='loft')setSections([]);
          init(false);
          let owner=next.switchTo?.id??next.projectId;
-         if(next.opened){
-           const entry=await library.create(next.opened.name,next.steps);
+         if(next.restore||next.opened||next.switchTo){
+           setPoints([]);setSections([]);setMany([]);setToolIds([]);setPickSet(null);setUntilFace(null);
+           setVarDraft(null);setParamDraft(null);setRepick(null);setRememberedPlane(null);setFirstVertex(undefined);
+           setPlanePts([]);setEditGuide(undefined);resetXform();setSketchUndo([]);setStrokeId(null);
+         }
+         if(next.restore){
+           setItems(next.restore.items);setDraft(next.restore.sketch);
+         }else if(next.opened&&created){
+           const entry=created;
            setProjectId(entry.id);rename(entry.name);owner=entry.id;
-           const opened=next.opened.items??emptyItems();setItems(opened);await library.saveItems(entry.id,opened);
-           const sk=next.opened.sketch??emptyDraft();setDraft(sk);setSketchUndo([]);setStrokeId(null);await library.saveSketch(entry.id,sk);
+           const opened=next.opened.items??emptyItems();setItems(opened);
+           const sk=next.opened.sketch??emptyDraft();setDraft(sk);
          }else{
            if(next.switchTo){setProjectId(next.switchTo.id);rename(next.switchTo.name);await library.setActive(next.switchTo.id);setItems(await library.loadItems(next.switchTo.id));setDraft(await library.loadSketch(next.switchTo.id));setSketchUndo([]);setStrokeId(null)}
-           if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps);
+           if(next.formulaItems)setItems(next.formulaItems);
          }
-         statusTo('Đã lưu bản CAD trên máy');lock(false);
+         statusTo(next.restore?'Đã khôi phục phiên bản':'Đã lưu bản CAD trên máy');lock(false);
          if(owner)post({type:'thumbnail',token:owner});
          if(next.opened)finishOpen(next.opened,list);
          break;
@@ -208,7 +226,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
              if(target)await library.backupRaw(target.id);
              fail(false);build([],[],true,target?{switchTo:target}:{});
            }}]);
-         }else if(m.lost&&typeof m.stepId==='string'&&pending.current&&!pending.current.opened&&!pending.current.switchTo){
+         }else if(m.lost&&typeof m.stepId==='string'&&pending.current&&!pending.current.restore&&!pending.current.rollback&&!pending.current.opened&&!pending.current.switchTo){
            // Mất tham chiếu: dừng lịch sử ngay trước bước lỗi để người dùng chạm lại đúng cạnh hoặc mặt.
            const attempted=pending.current.steps,k=attempted.findIndex(x=>x.id===m.stepId),st=attempted[k];
            if(!st||k<=0){error(m.message);break}
@@ -551,9 +569,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  function restoreVersion(v:VersionEntry){
    const id=projectId;if(!id)return;
-   Alert.alert('Khôi phục phiên bản?','Trạng thái hiện tại được giữ thành một phiên bản mới trước khi thay, nên có thể quay lại.',[{text:'Hủy'},{text:'Khôi phục',onPress:async()=>{
-     try{const list=await library.loadVersion(id,v.id);await library.snapshot(id,'Trước khi khôi phục');build(list,[],true)}
-     catch(e){Alert.alert('Không khôi phục được phiên bản',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.')}
+   const note=v.full?'Khôi phục cả vật thể, biến, hình phụ và phác thảo.':'Bản cũ chỉ có các bước CAD. Các thiết lập vật thể, biến, hình phụ và phác thảo sẽ được đặt lại.';
+   Alert.alert('Khôi phục phiên bản?',note+' My3D giữ bản hiện tại để bạn có thể quay lại.',[{text:'Hủy'},{text:'Khôi phục',onPress:async()=>{
+     lock(true);
+     try{
+       const data=await library.readVersion(id,v.id);
+       build(data.steps,[],false,{restore:data});
+     }catch(e){lock(false);Alert.alert('Không khôi phục được phiên bản',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.',[{text:'Đóng'}])}
    }}]);
  }
  async function newProject(steps:Step[]=[]){
@@ -648,8 +670,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    const applied=applyFormulas(steps,r.values);
    const failed=Object.entries(applied.errors)[0];
    if(failed)return Alert.alert('Công thức không tính được',(steps.find(x=>x.id===failed[0])?.name??'')+': '+failed[1]);
-   itemsTask(st=>({...st,variables:next.length?next:undefined}));
-   if(applied.changed)build(applied.steps);
+   const formulaItems={...items,variables:next.length?next:undefined};
+   if(applied.changed)build(applied.steps,[],true,{formulaItems});
+   else updateItems(formulaItems);
    setVarDraft(null);
  }
  function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
@@ -1180,7 +1203,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {btn('Lưu phiên bản ngay',()=>void saveVersion(),false,!projectId)}
  {!versions.length&&<Text style={s.small}>Chưa có phiên bản. Phiên bản được tạo tự động khi lưu cách nhau từ 10 phút.</Text>}
  {versions.map(v=><View key={v.id} style={[s.row,{alignItems:'center'}]}>
-   <Text style={[s.small,{flex:1}]}>{new Date(v.savedAt).toLocaleString('vi-VN')} • {v.stepCount} bước{v.label?' • '+v.label:''}</Text>
+   <Text style={[s.small,{flex:1}]}>{new Date(v.savedAt).toLocaleString('vi-VN')} • {v.stepCount} bước{!v.full?' • Chỉ có các bước CAD':''}{v.label?' • '+v.label:''}</Text>
    {btn('Khôi phục',()=>restoreVersion(v))}
  </View>)}
  <Text style={s.small}>Giữ tối đa 10 phiên bản mỗi dự án để tiết kiệm bộ nhớ máy.</Text>
