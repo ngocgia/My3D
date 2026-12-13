@@ -1,12 +1,14 @@
 // Bản phác thảo nhiều nét lưu theo dự án: đoạn thẳng, đường gấp khúc mở, đa giác,
 // chữ nhật, tròn, elip. Mỗi nét giữ điểm gốc để sửa từng nét, kéo đỉnh và dựng lại sau khi mở.
 import { makeProfile, outlinePoints, type Outline, type Point, type Shape2D } from './profiles.ts';
+import type { SketchConstraint } from './cad/sketch.ts';
 
 export type StrokeKind = 'line' | 'polyline' | Shape2D | 'arc3' | 'arcCenter' | 'rectCenter' | 'rect3' | 'regular' | 'slot';
 // params: sweepDeg cho cung theo tâm (dương ngược chiều kim đồng hồ), sides cho đa giác đều, width cho rãnh.
 export type StrokeParams = { sweepDeg?: number; sides?: number; width?: number };
 export type Stroke = { id: string; kind: StrokeKind; points: Point[]; construction?: boolean; params?: StrokeParams };
-export type SketchDraft = { version: 1; strokes: Stroke[] };
+// constraints dùng mã phần tử: điểm `nét:chỉ số`, đoạn `nét/e chỉ số`, đường tròn `nét/c`. locked là các điểm bị khóa.
+export type SketchDraft = { version: 1; strokes: Stroke[]; constraints?: SketchConstraint[]; locked?: string[] };
 export const STROKE_LABELS: Record<StrokeKind, string> = { line: 'Đoạn thẳng', polyline: 'Đường gấp khúc', polygon: 'Đa giác', rectangle: 'Chữ nhật', circle: 'Tròn', ellipse: 'Elip',
   arc3: 'Cung ba điểm', arcCenter: 'Cung theo tâm', rectCenter: 'Chữ nhật từ tâm', rect3: 'Chữ nhật ba điểm', regular: 'Đa giác đều', slot: 'Rãnh' };
 const ARC_SEGMENTS = 48;
@@ -105,6 +107,38 @@ export function validateStroke(stroke: Stroke): string | null {
   try { makeProfile({ kind: stroke.kind as Shape2D, points: stroke.points }, stroke.id); return null; } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
 }
 
+// Nét tham gia ràng buộc: đoạn thẳng, gấp khúc, đa giác và đường tròn.
+export const CONSTRAINABLE: StrokeKind[] = ['line', 'polyline', 'polygon', 'circle'];
+export function segmentCount(s: Stroke): number { return s.kind === 'polygon' ? s.points.length : s.kind === 'line' || s.kind === 'polyline' ? s.points.length - 1 : 0; }
+export function elementIds(draft: SketchDraft): { points: Set<string>; lines: Set<string>; circles: Set<string> } {
+  const points = new Set<string>(), lines = new Set<string>(), circles = new Set<string>();
+  for (const s of draft.strokes) {
+    if (!CONSTRAINABLE.includes(s.kind)) continue;
+    if (s.kind === 'circle') { points.add(s.id + ':0'); circles.add(s.id + '/c'); continue; }
+    s.points.forEach((_, i) => points.add(s.id + ':' + i));
+    for (let i = 0; i < segmentCount(s); i++) lines.add(s.id + '/e' + i);
+  }
+  return { points, lines, circles };
+}
+const CONSTRAINT_REFS: Record<SketchConstraint['type'], [string, 'points' | 'lines' | 'circles' | 'any'][]> = {
+  coincident: [['pointA', 'points'], ['pointB', 'points']], fixed: [['pointId', 'points']], horizontal: [['lineId', 'lines']], vertical: [['lineId', 'lines']],
+  parallel: [['lineA', 'lines'], ['lineB', 'lines']], perpendicular: [['lineA', 'lines'], ['lineB', 'lines']], equal: [['entityA', 'any'], ['entityB', 'any']],
+  concentric: [['entityA', 'circles'], ['entityB', 'circles']], tangent: [['entityA', 'any'], ['entityB', 'any']], midpoint: [['pointId', 'points'], ['lineId', 'lines']],
+  symmetric: [['pointA', 'points'], ['pointB', 'points'], ['axisLineId', 'lines']], distance: [['pointA', 'points'], ['pointB', 'points']],
+  angle: [['lineA', 'lines'], ['lineB', 'lines']], radius: [['circleId', 'circles']],
+};
+// Giữ ràng buộc có loại hợp lệ, số hữu hạn và mọi tham chiếu còn tồn tại.
+export function validConstraints(draft: SketchDraft, list: unknown): SketchConstraint[] {
+  if (!Array.isArray(list)) return [];
+  const ids = elementIds(draft), seen = new Set<string>();
+  return list.filter((c): c is SketchConstraint => {
+    if (!c || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || seen.has(c.id) || !(c.type in CONSTRAINT_REFS)) return false;
+    const refs = CONSTRAINT_REFS[c.type as SketchConstraint['type']];
+    if (!refs.every(([k, set]) => { const v = c[k]; return typeof v === 'string' && (set === 'any' ? ids.lines.has(v) || ids.circles.has(v) : ids[set].has(v)); })) return false;
+    for (const k of ['valueMm', 'valueDeg', 'x', 'y']) if (k in c && (typeof c[k] !== 'number' || !Number.isFinite(c[k]))) return false;
+    seen.add(c.id); return true;
+  }).slice(0, 512);
+}
 export function sanitizeDraft(value: unknown): SketchDraft {
   const out = emptyDraft();
   const v = value as SketchDraft;
@@ -118,6 +152,11 @@ export function sanitizeDraft(value: unknown): SketchDraft {
     if (validateStroke(stroke)) continue;
     ids.add(s.id); out.strokes.push(stroke);
   }
+  const constraints = validConstraints(out, v.constraints);
+  if (constraints.length) out.constraints = constraints;
+  const points = elementIds(out).points;
+  const locked = Array.isArray(v.locked) ? [...new Set(v.locked.filter(id => typeof id === 'string' && points.has(id)))] : [];
+  if (locked.length) out.locked = locked;
   return out;
 }
 
@@ -128,14 +167,24 @@ export function addStroke(draft: SketchDraft, stroke: Stroke): SketchDraft {
   if (error) throw Error(error);
   return { ...draft, strokes: [...draft.strokes, { ...stroke, points: stroke.points.map(p => [p[0], p[1]] as Point), ...(stroke.params ? { params: { ...stroke.params } } : {}) }] };
 }
-export const removeStroke = (draft: SketchDraft, id: string): SketchDraft => ({ ...draft, strokes: draft.strokes.filter(s => s.id !== id) });
+// Xóa nét kèm các ràng buộc và điểm khóa tham chiếu tới nó.
+export function removeStroke(draft: SketchDraft, id: string): SketchDraft {
+  const next: SketchDraft = { version: 1, strokes: draft.strokes.filter(s => s.id !== id) };
+  const constraints = validConstraints(next, draft.constraints), locked = (draft.locked ?? []).filter(p => !p.startsWith(id + ':'));
+  if (constraints.length) next.constraints = constraints;
+  if (locked.length) next.locked = locked;
+  return next;
+}
 function replace(draft: SketchDraft, id: string, change: (s: Stroke) => Stroke): SketchDraft {
   const stroke = draft.strokes.find(s => s.id === id);
   if (!stroke) throw Error('Không tìm thấy nét.');
   const next = change(stroke);
   const error = validateStroke(next);
   if (error) throw Error(error);
-  return { ...draft, strokes: draft.strokes.map(s => s.id === id ? next : s) };
+  const out = { ...draft, strokes: draft.strokes.map(s => s.id === id ? next : s) };
+  // Đổi số điểm (ví dụ số cạnh) có thể làm mất phần tử được ràng buộc.
+  if (draft.constraints) { const kept = validConstraints(out, draft.constraints); if (kept.length) out.constraints = kept; else delete out.constraints; }
+  return out;
 }
 // Kéo một điểm của nét; các đoạn nối với điểm đó tự cập nhật vì nét được dựng từ danh sách điểm.
 export const movePoint = (draft: SketchDraft, id: string, index: number, to: Point) => replace(draft, id, s => {
