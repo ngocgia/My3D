@@ -72,3 +72,54 @@ test('Chuyển bản CAD tự lưu cũ thành dự án đầu tiên và khôi ph
   await assert.rejects(recovered.loadSteps(first.id), /hỏng/);
   await assert.rejects(lib.create('Lỗi', [{ ...box('z'), width: -1 }]));
 });
+
+test('Đưa dự án vào thùng rác rồi khôi phục đủ tên, lịch sử và phiên bản', async () => {
+  const storage = memory();
+  const lib = new ProjectLibrary(storage, now);
+  const open = await lib.create('Đang mở');
+  const a = await lib.create('Giá đỡ', [box('a')], false);
+  await lib.saveSteps(a.id, [box('a', 30)]);
+  await assert.rejects(lib.trash(open.id), /đang mở/);
+  await lib.trash(a.id);
+  assert.deepEqual((await lib.list()).map(p => p.id), [open.id]);
+  assert.deepEqual((await lib.listTrash()).map(p => p.name), ['Giá đỡ']);
+  await assert.rejects(lib.setActive(a.id));
+  const again = new ProjectLibrary(storage, now);
+  const restored = await again.restore(a.id);
+  assert.equal(restored.name, 'Giá đỡ');
+  assert.equal(restored.deletedAt, undefined);
+  assert.equal((await again.loadSteps(a.id))[0].width, 30);
+  assert.equal((await again.listVersions(a.id)).length, 1);
+  await again.trash(a.id);
+  assert.equal(await again.emptyTrash(), 1);
+  assert.deepEqual([...storage.map.keys()].filter(k => k.includes(a.id)), []);
+});
+
+test('Tạo nhiều phiên bản tự động, khôi phục bản trước mà vẫn giữ bản mới', async () => {
+  const storage = memory();
+  let time = 0;
+  const lib = new ProjectLibrary(storage, () => time);
+  const p = await lib.create('Phiên bản', [box('a', 10)]);
+  time = 1; await lib.saveSteps(p.id, [box('a', 20)]);
+  time = 2; await lib.saveSteps(p.id, [box('a', 30)]);
+  assert.equal((await lib.listVersions(p.id)).length, 1, 'Chưa đủ khoảng thời gian thì không tạo phiên bản mới');
+  time = 1 + 10 * 60 * 1000; await lib.saveSteps(p.id, [box('a', 40)]);
+  const versions = await lib.listVersions(p.id);
+  assert.equal(versions.length, 2);
+  assert.deepEqual(await Promise.all(versions.map(async v => (await lib.loadVersion(p.id, v.id))[0].width)), [30, 10]);
+  // Khôi phục bản đầu: giữ trạng thái mới nhất thành phiên bản trước khi thay.
+  await lib.snapshot(p.id, 'Trước khi khôi phục');
+  const old = await lib.loadVersion(p.id, versions[1].id);
+  await lib.saveSteps(p.id, old, Infinity);
+  assert.equal((await lib.loadSteps(p.id))[0].width, 10);
+  const after = await lib.listVersions(p.id);
+  assert.equal(after.length, 3);
+  assert.equal(after[0].label, 'Trước khi khôi phục');
+  assert.equal((await lib.loadVersion(p.id, after[0].id))[0].width, 40);
+  await lib.snapshot(p.id);
+  await lib.snapshot(p.id);
+  assert.equal((await lib.listVersions(p.id)).length, 4, 'Không chụp trùng trạng thái');
+  for (let i = 0; i < 15; i++) { time += 1; await lib.saveSteps(p.id, [box('a', 50 + i)], 0); }
+  assert.equal((await lib.listVersions(p.id)).length, 10, 'Giới hạn 10 phiên bản');
+  assert.equal([...storage.map.keys()].filter(k => k.includes('.v.')).length, 10);
+});

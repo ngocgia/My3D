@@ -5,20 +5,25 @@ import type { ProjectEntry } from './projectLibrary';
 
 type Props = {
   entries: ProjectEntry[];
+  trash: ProjectEntry[];
   activeId: string | null;
   busy: boolean;
   onOpen(id: string): void;
   onCreate(): void;
   onDuplicate(id: string): void;
   onRename(id: string, name: string): void;
-  onDelete(id: string): void;
+  onTrash(id: string): void;
+  onRestore(id: string): void;
+  onDeleteForever(id: string): void;
+  onEmptyTrash(): void;
   onImport(): void;
   onClose(): void;
 };
 const blue = '#086dda';
 const date = (t: number) => { const d = new Date(t); return d.toLocaleDateString('vi-VN') + ' ' + d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }); };
 
-export function ProjectLibraryScreen({ entries, activeId, busy, onOpen, onCreate, onDuplicate, onRename, onDelete, onImport, onClose }: Props) {
+export function ProjectLibraryScreen({ entries, trash, activeId, busy, onOpen, onCreate, onDuplicate, onRename, onTrash, onRestore, onDeleteForever, onEmptyTrash, onImport, onClose }: Props) {
+  const [showTrash, setShowTrash] = useState(false);
   const { width } = useWindowDimensions();
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -30,13 +35,27 @@ export function ProjectLibraryScreen({ entries, activeId, busy, onOpen, onCreate
     </Pressable>;
   return <View style={s.screen}>
     <View style={s.header}>
-      <Text style={s.title}>Dự án của tôi</Text>
-      <Text style={s.count}>{entries.length} dự án</Text>
+      <Text style={s.title}>{showTrash ? 'Thùng rác' : 'Dự án của tôi'}</Text>
+      <Text style={s.count}>{showTrash ? trash.length : entries.length} dự án</Text>
       <View style={{ flex: 1 }} />
-      {button('Mở tệp My3D', onImport)}
-      {button('Dự án mới', onCreate, true)}
+      {button(showTrash ? 'Dự án của tôi' : 'Thùng rác (' + trash.length + ')', () => setShowTrash(!showTrash))}
+      {!showTrash && button('Mở tệp My3D', onImport)}
+      {!showTrash && button('Dự án mới', onCreate, true)}
+      {showTrash && button('Dọn sạch thùng rác', () => Alert.alert('Dọn sạch thùng rác?', trash.length + ' dự án và toàn bộ lịch sử của chúng sẽ bị xóa vĩnh viễn, không thể khôi phục.', [{ text: 'Hủy' }, { text: 'Xóa vĩnh viễn', style: 'destructive', onPress: onEmptyTrash }]), false, !trash.length)}
       {button('Đóng', onClose)}
     </View>
+    {showTrash ? <ScrollView contentContainerStyle={s.grid}>
+      {!trash.length && <Text style={s.muted}>Thùng rác trống.</Text>}
+      {trash.map(p => <View key={p.id} style={[s.card, { width: columns === 1 ? '100%' : columns === 2 ? '48.5%' : '32%' }]}>
+        <Text numberOfLines={2} style={s.name}>{p.name}</Text>
+        <Text style={s.muted}>{p.stepCount} bước • Bỏ vào thùng rác {date(p.deletedAt ?? p.updatedAt)}</Text>
+        <View style={s.row}>
+          {button('Khôi phục', () => onRestore(p.id), true)}
+          {button('Xóa vĩnh viễn', () => Alert.alert('Xóa vĩnh viễn “' + p.name + '”?', 'Dự án, lịch sử và các phiên bản sẽ bị xóa khỏi máy, không thể khôi phục.', [{ text: 'Hủy' }, { text: 'Xóa vĩnh viễn', style: 'destructive', onPress: () => onDeleteForever(p.id) }]))}
+        </View>
+      </View>)}
+      <Text style={[s.muted, { width: '100%' }]}>Dự án trong thùng rác vẫn giữ tên, lịch sử và phiên bản cho đến khi xóa vĩnh viễn.</Text>
+    </ScrollView> :
     <ScrollView contentContainerStyle={s.grid} keyboardShouldPersistTaps="handled">
       {!entries.length && <Text style={s.muted}>Chưa có dự án. Chọn Dự án mới để bắt đầu.</Text>}
       {entries.map(p => {
@@ -53,12 +72,12 @@ export function ProjectLibraryScreen({ entries, activeId, busy, onOpen, onCreate
             {button(active ? 'Đang mở' : 'Mở', () => onOpen(p.id), !active, active)}
             {button('Đổi tên', () => { setDraft(p.name); setEditing(p.id); })}
             {button('Nhân bản', () => onDuplicate(p.id))}
-            {button('Xóa', () => Alert.alert('Xóa “' + p.name + '”?', 'Dự án và toàn bộ lịch sử CAD của nó sẽ bị xóa vĩnh viễn khỏi máy. Các dự án khác không bị ảnh hưởng.', [{ text: 'Hủy' }, { text: 'Xóa vĩnh viễn', style: 'destructive', onPress: () => onDelete(p.id) }]), false, active)}
+            {button('Bỏ vào thùng rác', () => onTrash(p.id), false, active)}
           </View>
         </View>;
       })}
-      {entries.some(p => p.id === activeId) && <Text style={[s.muted, { width: '100%' }]}>Không xóa được dự án đang mở. Hãy mở dự án khác trước.</Text>}
-    </ScrollView>
+      {entries.some(p => p.id === activeId) && <Text style={[s.muted, { width: '100%' }]}>Không bỏ dự án đang mở vào thùng rác. Hãy mở dự án khác trước.</Text>}
+    </ScrollView>}
   </View>;
 }
 const s = StyleSheet.create({

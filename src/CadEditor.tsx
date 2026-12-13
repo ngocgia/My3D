@@ -17,7 +17,7 @@ import {BinaryReceiver,encodeBase64,TRANSFER_CHUNK_BYTES} from './kernel/transfe
 import type {Step,Summary,PickInfo} from './kernel/replay';
 import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
-import {ProjectLibrary,type ProjectEntry} from './projectLibrary';
+import {ProjectLibrary,type ProjectEntry,type VersionEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
@@ -248,9 +248,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  // Thư viện dự án: mỗi thao tác đọc lại danh sách để hiển thị đúng trạng thái đã lưu.
  const [projectId,setProjectId]=useState<string|null>(null);
  const [libraryEntries,setLibrary]=useState<ProjectEntry[]>();
- async function showLibrary(){try{setLibrary(await library.list())}catch{Alert.alert('Không đọc được thư viện dự án')}}
+ const [trashEntries,setTrash]=useState<ProjectEntry[]>([]);
+ async function showLibrary(){try{setTrash(await library.listTrash());setLibrary(await library.list())}catch{Alert.alert('Không đọc được thư viện dự án')}}
  async function libraryTask(task:()=>Promise<unknown>){
-   try{await task();setLibrary(await library.list())}
+   try{await task();setTrash(await library.listTrash());setLibrary(await library.list())}
    catch(e){Alert.alert('My3D',e instanceof Error&&e.message?e.message:'Không thực hiện được thao tác.')}
  }
  async function openProject(id:string){
@@ -260,6 +261,21 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      const list=await library.loadSteps(id);
      setLibrary(undefined);setTab(-1);build(list,[],false,{switchTo:entry});
    }catch(e){Alert.alert('Không mở được dự án',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.')}
+ }
+ // Phiên bản: tự tạo khi lưu cách nhau từ 10 phút, hoặc lưu ngay theo yêu cầu.
+ const [versions,setVersions]=useState<VersionEntry[]>([]);
+ useEffect(()=>{if(tab===6&&projectId)library.listVersions(projectId).then(setVersions).catch(()=>setVersions([]))},[tab,projectId,steps]);
+ async function saveVersion(){
+   if(!projectId)return;
+   try{await library.snapshot(projectId,'Lưu thủ công');setVersions(await library.listVersions(projectId));statusTo('Đã lưu phiên bản')}
+   catch(e){Alert.alert('Không lưu được phiên bản',e instanceof Error?e.message:'')}
+ }
+ function restoreVersion(v:VersionEntry){
+   const id=projectId;if(!id)return;
+   Alert.alert('Khôi phục phiên bản?','Trạng thái hiện tại được giữ thành một phiên bản mới trước khi thay, nên có thể quay lại.',[{text:'Hủy'},{text:'Khôi phục',onPress:async()=>{
+     try{const list=await library.loadVersion(id,v.id);await library.snapshot(id,'Trước khi khôi phục');build(list,[],true)}
+     catch(e){Alert.alert('Không khôi phục được phiên bản',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.')}
+   }}]);
  }
  async function newProject(steps:Step[]=[]){
    try{
@@ -490,12 +506,21 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.title}>Dự án khác</Text>
  <View style={s.row}>{btn('Dự án mới',()=>void newProject())}{btn('Chép từ bản cơ bản',()=>void newProject(imported()),false,project.solids.length>128)}</View>
  <Text style={s.small}>Mỗi dự án tự lưu riêng trên máy. Đổi dự án không làm mất lịch sử của dự án khác.</Text>
+ <Text style={s.title}>Phiên bản</Text>
+ {btn('Lưu phiên bản ngay',()=>void saveVersion(),false,!projectId)}
+ {!versions.length&&<Text style={s.small}>Chưa có phiên bản. Phiên bản được tạo tự động khi lưu cách nhau từ 10 phút.</Text>}
+ {versions.map(v=><View key={v.id} style={[s.row,{alignItems:'center'}]}>
+   <Text style={[s.small,{flex:1}]}>{new Date(v.savedAt).toLocaleString('vi-VN')} • {v.stepCount} bước{v.label?' • '+v.label:''}</Text>
+   {btn('Khôi phục',()=>restoreVersion(v))}
+ </View>)}
+ <Text style={s.small}>Giữ tối đa 10 phiên bản mỗi dự án để tiết kiệm bộ nhớ máy.</Text>
  </>}
  </ScrollView>
  </View>}
- {libraryEntries&&<Modal visible animationType="slide" onRequestClose={()=>setLibrary(undefined)}><ProjectLibraryScreen entries={libraryEntries} activeId={projectId} busy={busy}
+ {libraryEntries&&<Modal visible animationType="slide" onRequestClose={()=>setLibrary(undefined)}><ProjectLibraryScreen entries={libraryEntries} trash={trashEntries} activeId={projectId} busy={busy}
    onOpen={id=>void openProject(id)} onCreate={()=>void newProject()} onImport={()=>void openCadFile()} onClose={()=>setLibrary(undefined)}
-   onDuplicate={id=>void libraryTask(()=>library.duplicate(id))} onDelete={id=>void libraryTask(()=>library.remove(id))}
+   onDuplicate={id=>void libraryTask(()=>library.duplicate(id))} onTrash={id=>void libraryTask(()=>library.trash(id))}
+   onRestore={id=>void libraryTask(()=>library.restore(id))} onDeleteForever={id=>void libraryTask(()=>library.remove(id))} onEmptyTrash={()=>void libraryTask(()=>library.emptyTrash())}
    onRename={(id,name)=>void libraryTask(async()=>{const e=await library.rename(id,name);if(id===projectId)rename(e.name)})}/></Modal>}
  {views&&<Modal visible onRequestClose={()=>setViews(undefined)}><DrawingPreview views={views} close={()=>setViews(undefined)}/></Modal>}
  <Modal transparent visible={!!pad} onRequestClose={()=>setPad(undefined)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{pad&&<CadNumpad title={labels[pad]} unit="mm" allowNegative initialValueMm={num(pad)||0} onCancel={()=>setPad(undefined)} onConfirm={v=>{setValues({...values,[pad]:String(v)});setPad(undefined)}}/>}</ScrollView></Modal>
