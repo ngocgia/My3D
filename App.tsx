@@ -108,7 +108,10 @@ function Editor() {
       if ((asset.size ?? 0) > 2_000_000) throw Error();
       const file = new File(asset.uri);
       if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 2_000_000) throw Error();
-      const parsed = sanitizeProject(JSON.parse(await file.text()));
+      const raw = JSON.parse(await file.text());
+      // Tệp đầy đủ CAD được mở trong chế độ CAD để giữ lịch sử dựng hình.
+      if (raw?.format === 'my3d-cad') { Alert.alert('Tệp có lịch sử CAD', 'Hãy mở tệp này trong chế độ CAD: chọn Dự án rồi Mở tệp My3D.'); return; }
+      const parsed = sanitizeProject(raw);
       if (!parsed) throw Error();
       Alert.alert('Mở dự án?', 'Dự án đang mở sẽ được thay thế. Bạn có thể hoàn tác thao tác này.', [{ text: 'Hủy' }, { text: 'Mở dự án', onPress: () => { change(parsed); setSelected(null); setLoaded(true); } }]);
     } catch { Alert.alert('Không mở được tệp', 'Hãy chọn tệp .my3d hợp lệ, tối đa 2 MB, do My3D xuất ra.'); }
