@@ -8,7 +8,24 @@ declare global { interface Window { ReactNativeWebView: { postMessage: (message:
 const send = (data: object) => window.ReactNativeWebView.postMessage(JSON.stringify(data));
 try {
   const scene = new THREE.Scene(); scene.background = new THREE.Color('#111d2c');
-  const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, .1, 10000);
+  const perspective = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, .1, 10000);
+  const ortho=new THREE.OrthographicCamera(-1,1,1,-1,.01,10000);
+  let camera:THREE.PerspectiveCamera|THREE.OrthographicCamera=perspective;
+  function resizeOrtho(distance:number){
+    const half=distance*Math.tan(perspective.fov*Math.PI/360);
+    ortho.top=half;ortho.bottom=-half;
+    ortho.right=half*perspective.aspect;ortho.left=-ortho.right;ortho.updateProjectionMatrix();
+  }
+  function projection(flat:boolean){
+    if(flat===(camera===ortho))return;
+    const next=flat?ortho:perspective;
+    const delta=camera.position.clone().sub(controls.target);
+    if(flat){ortho.zoom=1;resizeOrtho(delta.length())}
+    else delta.divideScalar(ortho.zoom);
+    next.position.copy(controls.target).add(delta);
+    next.quaternion.copy(camera.quaternion);
+    camera=next;controls.object=next;controls.update();requestRender();
+  }
   camera.position.set(180, 150, 180);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
@@ -18,7 +35,7 @@ try {
   const light = new THREE.DirectionalLight(0xffffff, 3); light.position.set(70, 140, 90); scene.add(light);
   const grid = new THREE.GridHelper(1000, 100, 0x52657a, 0x26374a); scene.add(grid);
   const axes=new THREE.AxesHelper(65);scene.add(axes);
-  const cube=createViewCube(camera,fitView);
+  const cube=createViewCube(perspective,fitView);
   const plane=new THREE.GridHelper(4000,400,0xc1cad4,0xd6dde4);
   plane.material.transparent=true;plane.material.opacity=.72;
   plane.visible=false;scene.add(plane);
@@ -37,7 +54,9 @@ try {
     camera.near = Math.max(.01, distance / 10000); camera.far = Math.max(1000, distance + radius * 4 + controls.target.length() + 1000); camera.updateProjectionMatrix();
     grid.scale.setScalar(Math.max(1, 10 ** Math.floor(Math.log10(Math.max(1, distance / 200)))));
     plane.scale.copy(grid.scale);
-    renderer.render(scene, camera);cube.draw();
+    renderer.render(scene, camera);
+    if(camera===ortho)perspective.quaternion.copy(camera.quaternion);
+    cube.draw();
     if (moving) requestRender();
   }
   controls.addEventListener('change', requestRender);
@@ -75,7 +94,7 @@ try {
     pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false;
     if (!down || !single || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
     ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
-    if(cad.active)return cad.pick(ray.intersectObjects(group.children,false)[0]);
+    if(cad.active)return cad.pick(ray.intersectObjects(group.children.filter(m=>m.visible),false).find(hit=>renderer.clippingPlanes.every(p=>p.distanceToPoint(hit.point)>=-1e-6)));
     send({ type: 'select', id: ray.intersectObjects(group.children, false)[0]?.object.userData.id ?? null });
   });
   renderer.domElement.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
@@ -83,8 +102,9 @@ try {
         const bounds = new THREE.Box3().setFromObject(group);
         const sphere = bounds.getBoundingSphere(new THREE.Sphere());
         if (!bounds.isEmpty()) controls.target.copy(sphere.center);
-        const angle = Math.min(camera.fov * Math.PI / 360, Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect));
+        const angle = Math.min(perspective.fov * Math.PI / 360, Math.atan(Math.tan(perspective.fov * Math.PI / 360) * perspective.aspect));
         const distance = Math.max(bounds.isEmpty()?240:1, Math.max(0, sphere.radius) / Math.sin(angle) * 1.45);
+        if(camera===ortho){ortho.zoom=1;resizeOrtho(distance)}
         const vector = viewDirection(view);
         camera.position.copy(controls.target).addScaledVector(vector, distance); controls.update(); requestRender();
   }
@@ -97,6 +117,13 @@ try {
         scene.background=new THREE.Color('#f3f5f7');grid.visible=axes.visible=false;plane.visible=true;
         cube.show();controls.target.set(0,0,0);fitView('iso');
       }
+      if(msg.type==='projection')projection(msg.flat);
+      if(msg.type==='section'){
+        const normal=[new THREE.Vector3(-1,0,0),new THREE.Vector3(0,0,1),new THREE.Vector3(0,-1,0)][msg.axis];
+        const cut=new THREE.Plane(normal,msg.offset);
+        renderer.clippingPlanes=msg.enabled?[msg.reverse?cut.negate():cut]:[];
+        requestRender();
+      }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
       if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
@@ -106,7 +133,7 @@ try {
     } catch { send({ type: 'error', message: 'Không thể xử lý dữ liệu mô hình.' }); }
   }
   window.addEventListener('message', receive); document.addEventListener('message', receive as EventListener);
-  window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); requestRender(); });
+  window.addEventListener('resize', () => { perspective.aspect = innerWidth / innerHeight; perspective.updateProjectionMatrix();resizeOrtho(ortho.position.distanceTo(controls.target)||1); renderer.setSize(innerWidth, innerHeight); requestRender(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && frame !== null) { cancelAnimationFrame(frame); frame = null; } else requestRender(); });
   renderer.domElement.addEventListener('webglcontextlost', event => { event.preventDefault(); lost = true; send({ type: 'error', message: 'Đồ họa 3D đang tạm ngừng. Đang chờ thiết bị khôi phục…' }); });
   renderer.domElement.addEventListener('webglcontextrestored', () => { lost = false; requestRender(); send({ type: 'ready' }); });

@@ -1,4 +1,5 @@
-import { OcctKernel, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
+import type {Profile} from '../profiles.ts';
+import { OcctKernel, TransitionMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
 import createOcctWasm from 'occt-wasm/dist/occt-wasm.js';
 import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D } from '../cad/kernelInterface.ts';
 import type { CadFeature, PlaneFrame, TopoRef, Vec3 } from '../cad/schema.ts';
@@ -57,8 +58,8 @@ export class OcctAdapter implements BrepKernel {
   private readonly revisions = new Map<string, number>();
   private readonly limits: Required<Omit<OcctAdapterOptions, 'wasm' | 'createModule'>>;
   private importSequence = 0;
-  readonly primitiveKinds = ['box', 'cylinder'] as const;
-  readonly profileBoundaryMode = 'polygonal' as const;
+  readonly primitiveKinds = ['box', 'cylinder', 'sphere', 'cone', 'torus'] as const;
+  readonly profileBoundaryMode = 'polygonal-and-analytic' as const;
   private warnings: string[] = [];
 
   constructor(options: OcctAdapterOptions) {
@@ -72,7 +73,7 @@ export class OcctAdapter implements BrepKernel {
 
   get capabilities(): BrepKernelCapabilities {
     return { exactBrep: !!this.kernel, engineName: 'OpenCASCADE qua occt-wasm 5.27.0',
-      supportedFeatures: ['primitive', 'extrude', 'revolve', 'fillet', 'chamfer', 'shell', 'boolean', 'offsetFace', 'draft', 'transform', 'mirror', 'patternLinear', 'patternCircular', 'splitBody'],
+      supportedFeatures: ['primitive', 'extrude', 'revolve', 'loft', 'sweep', 'fillet', 'chamfer', 'shell', 'boolean', 'offsetFace', 'draft', 'transform', 'mirror', 'patternLinear', 'patternCircular', 'splitBody'],
       supportedExports: ['step', 'stl', 'brep'], supportedImports: ['step', 'stl', 'brep'] };
   }
 
@@ -196,7 +197,13 @@ export class OcctAdapter implements BrepKernel {
       let shape: ShapeHandle;
       if (params.kind === 'box') { positive(params.depth, 'Chiều sâu'); shape = scope.own(this.k.makeBox(params.width, params.depth, params.height)); shape = scope.own(this.k.translate(shape, -params.width / 2, -params.depth / 2, 0)); }
       else if (params.kind === 'cylinder') shape = scope.own(this.k.makeCylinder(params.width / 2, params.height));
-      else return fail('Bản nhân CAD hiện tại mới hỗ trợ tạo khối hộp và khối trụ.', 'UNSUPPORTED');
+      else if(params.kind==='cone') shape=scope.own(this.k.makeCone(params.width/2,0,params.height));
+      else if(params.kind==='sphere'||params.kind==='torus'){
+        const r=params.kind==='sphere'?params.width/2:params.height/2;
+        if(params.kind==='torus'&&params.width<=2*params.height)fail('Đường kính ngoài phải lớn hơn hai lần đường kính ống.');
+        shape=scope.own(params.kind==='sphere'?this.k.makeSphere(r):this.k.makeTorus(params.width/2-r,r));
+        shape=scope.own(this.k.translate(shape,0,0,r));
+      }else return fail('Loại khối chưa được hỗ trợ.', 'UNSUPPORTED');
       shape = this.rotate(shape, params.rotationDeg, [0, 0, 0], scope);
       shape = scope.own(this.k.translate(shape, ...params.position));
       return this.commit([{ id: params.outputBodyId, handle: shape }], scope)[0];
@@ -222,11 +229,22 @@ export class OcctAdapter implements BrepKernel {
     const edges = lifted.map((point, index) => scope.own(this.k.makeLineEdge(point, lifted[(index + 1) % lifted.length])));
     return scope.own(this.k.makeWire(edges));
   }
-  private profileFace(profile: ClosedProfile2D, plane: PlaneFrame, scope: Scope) {
+  private sectionWire(profile:Profile,plane:PlaneFrame,scope:Scope){
+    if(!profile.oval)return this.polygon(profile.outer,plane,scope);
+    const {rx,ry}=profile.oval;
+    positive(rx,'Bán trục ngang');positive(ry,'Bán trục dọc');
+    const frame=this.frame(plane);
+    const center=occt(add(frame.origin,add(mul(frame.x,profile.centroid.x),mul(frame.y,profile.centroid.y))));
+    const edge=scope.own(Math.abs(rx-ry)<1e-8
+      ?this.k.makeCircleEdge(center,occt(frame.z),rx)
+      :this.k.makeEllipseArc(center,occt(frame.z),Math.max(rx,ry),Math.min(rx,ry),0,2*Math.PI,occt(rx>ry?frame.x:frame.y)));
+    return scope.own(this.k.makeWire([edge]));
+  }
+  private profileFace(profile: Profile, plane: PlaneFrame, scope: Scope) {
     if (profile.holes.length > 128) fail('Vùng kín có quá nhiều lỗ.');
-    const wire = this.polygon(profile.outer, plane, scope); let face = scope.own(this.k.makeFace(wire));
+    const wire = this.sectionWire(profile, plane, scope); let face = scope.own(this.k.makeFace(wire));
     if (profile.holes.length) face = scope.own(this.k.addHolesInFace(face, profile.holes.map(hole => this.polygon(hole, plane, scope, true))));
-    this.warnings = ['Biên phác thảo được dựng từ đa giác; đường cong đã lấy mẫu chưa được khôi phục thành đường cong giải tích.'];
+    if(!profile.oval)this.warnings = ['Biên phác thảo được dựng từ đa giác; đường cong đã lấy mẫu chưa được khôi phục thành đường cong giải tích.'];
     return face;
   }
   private selectedProfiles(profiles: ClosedProfile2D[], ids: string[]) {
@@ -234,7 +252,7 @@ export class OcctAdapter implements BrepKernel {
     if (!selected.length || selected.length > 32 || (ids.length && selected.length !== new Set(ids).size)) fail('Không tìm thấy đủ vùng kín được chọn hoặc số vùng vượt giới hạn.');
     return selected;
   }
-  private modelingResults(feature: Feature<'extrude'> | Feature<'revolve'>, shapes: ShapeHandle[], scope: Scope) {
+  private modelingResults(feature: Feature<'extrude'|'revolve'|'sweep'|'loft'>, shapes: ShapeHandle[], scope: Scope) {
     if (feature.mode === 'new') return this.commit(shapes.map((handle, index) => ({ id: `${feature.id}:body:${index}`, handle })), scope);
     if (!feature.targetBodyIds.length) fail('Hãy chọn vật thể đích cho phép hợp/cắt/giao.');
     if (feature.mode === 'union' && feature.targetBodyIds.length !== 1) fail('Hợp vùng đùn hiện chỉ hỗ trợ một vật thể đích mỗi lần.');
@@ -328,8 +346,37 @@ export class OcctAdapter implements BrepKernel {
     return this.run('tách khối', scope => { const frame = this.frame(params.plane); const source = this.body(params.bodyId).handle; const positiveHalf = scope.own(this.k.halfSpace(occt(frame.origin), occt(frame.z))); const shapes = [scope.own(this.k.common(source, positiveHalf))]; if (params.keepBoth) shapes.push(scope.own(this.k.cut(source, positiveHalf)));
       if (shapes.some(shape => !this.k.subShapeCount(shape, 'solid'))) fail('Mặt phẳng không cắt qua vật thể để tạo các phần đặc.'); return this.commit(shapes.map((handle, index) => ({ id: `${params.id}:body:${index}`, handle })), scope, [params.bodyId]); });
   }
-  async sweep(_params: Feature<'sweep'>): Promise<TopologyMesh[]> { return fail('Quét theo đường dẫn chưa được nối với kho dữ liệu phác thảo trong adapter.', 'UNSUPPORTED'); }
-  async loft(_params: Feature<'loft'>): Promise<TopologyMesh[]> { return fail('Chuyển tiếp mặt cắt chưa được nối với kho dữ liệu phác thảo trong adapter.', 'UNSUPPORTED'); }
+  async sweep(params: Feature<'sweep'>, profile?:Profile, path?:Vec3[]):Promise<TopologyMesh[]>{
+    if(!profile||!path)return fail('Hãy chọn biên dạng và đường dẫn.','INVALID_INPUT');
+    return this.run('quét theo đường dẫn',scope=>{
+      if(path.length<2||path.length>64||profile.holes.length)fail('Cần đường dẫn từ 2 đến 64 điểm và biên dạng không có lỗ.');
+      const edges=path.slice(1).map((q,i)=>{
+        const p=vector(path[i]);vector(q);
+        if(Math.hypot(...add(p,mul(q,-1)))<1e-6)fail('Hai điểm liên tiếp trên đường dẫn bị trùng.');
+        return scope.own(this.k.makeLineEdge(occt(p),occt(q)));
+      });
+      const normal=normalize(add(path[1],mul(path[0],-1)));
+      const xAxis:Vec3=Math.abs(normal[0])>.98?[0,1,0]:[1,0,0];
+      const wire=this.sectionWire(profile,{origin:path[0],normal,xAxis},scope);
+      const spine=scope.own(this.k.makeWire(edges));
+      const solid=scope.own(this.k.sweep(wire,spine,TransitionMode.RightCorner));
+      if(!this.k.subShapeCount(solid,'solid'))fail('Đường dẫn không tạo được khối kín.');
+      return this.modelingResults(params,[solid],scope);
+    });
+  }
+  async loft(params:Feature<'loft'>, sections?:{plane:PlaneFrame;profile:Profile}[],ruled=false):Promise<TopologyMesh[]>{
+    if(!sections||sections.length<2||sections.length>12)return fail('Hãy chọn từ 2 đến 12 mặt cắt.');
+    return this.run('chuyển tiếp mặt cắt',scope=>{
+      if(params.guideEntityIds.length)fail('Chưa hỗ trợ đường dẫn phụ.','UNSUPPORTED');
+      const wires=sections.map(({plane,profile})=>{
+        if(profile.holes.length)fail('Hãy chọn biên dạng không có lỗ.');
+        return this.sectionWire(profile,plane,scope);
+      });
+      const solid=scope.own(this.k.loft(wires,true,ruled));
+      if(!this.k.subShapeCount(solid,'solid'))fail('Không thể nối các mặt cắt thành khối kín.');
+      return this.modelingResults(params,[solid],scope);
+    });
+  }
 
   async measureExact(a: TopoRef, b?: TopoRef) {
     return this.run('đo hình học', () => {
@@ -341,7 +388,43 @@ export class OcctAdapter implements BrepKernel {
       return {};
     });
   }
-  async projectView2D(_bodyIds: string[], _direction: Vec3, _up: Vec3): Promise<ProjectedDrawing2D> { return fail('Chiếu bản vẽ đường khuất chưa được tích hợp và kiểm thử trong adapter.', 'UNSUPPORTED'); }
+  async projectView2D(bodyIds:string[],direction:Vec3,up:Vec3):Promise<ProjectedDrawing2D>{
+    return this.run('chiếu bản vẽ 2D',scope=>{
+      const z=normalize(direction),x=normalize(cross(normalize(up),z));
+      const shape=this.compound(bodyIds,scope);
+      if(this.k.subShapeCount(shape,'edge')>2500)fail('Quá nhiều cạnh để chiếu. Hãy chọn riêng một khối.','MEMORY_LIMIT');
+      const groups=this.k.projectEdges(shape,occt([0,0,0]),occt(z),occt(x));
+      // Nhóm cạnh rỗng có mã 0. Các nhóm còn lại cần được giải phóng cả khi xử lý lỗi.
+      for(const handle of Object.values(groups))if(handle)scope.own(handle);
+      const drawing:ProjectedDrawing2D={visibleSegments:[],hiddenSegments:[],boundingBox:{minX:Infinity,minY:Infinity,maxX:-Infinity,maxY:-Infinity}};
+      const seen=new Set<string>();
+      const bounds=drawing.boundingBox;
+      for(const hidden of [false,true]){
+        const segments=hidden?drawing.hiddenSegments:drawing.visibleSegments;
+        for(const [name,h] of Object.entries(groups)){
+          if(!h||name.startsWith('hidden')!==hidden)continue;
+          const {points,edgeGroups}=this.k.wireframe(h,{source:'curve',deflection:.02});
+          for(let j=0;j<edgeGroups.length;j+=3){
+            const start=edgeGroups[j],end=start+edgeGroups[j+1];
+            for(let i=start+3;i<end;i+=3){
+              const a=points[i-3],b=points[i-2],c=points[i],d=points[i+1];
+              if(![a,b,c,d].every(Number.isFinite))fail('Tọa độ hình chiếu không hợp lệ.');
+              if(Math.hypot(a-c,b-d)<1e-6)continue;
+              const key=(a<c||(a===c&&b<d)?[a,b,c,d]:[c,d,a,b]).map(v=>Math.round(v*1e5)).join(',');
+              if(seen.has(key))continue;
+              seen.add(key);
+              if(seen.size>8000)fail('Hình chiếu vượt 8.000 đoạn. Hãy chọn riêng một khối.','MEMORY_LIMIT');
+              segments.push({from:[a,b],to:[c,d]});
+              bounds.minX=Math.min(bounds.minX,a,c);bounds.maxX=Math.max(bounds.maxX,a,c);
+              bounds.minY=Math.min(bounds.minY,b,d);bounds.maxY=Math.max(bounds.maxY,b,d);
+            }
+          }
+        }
+      }
+      if(!drawing.visibleSegments.length)fail('Không có đường thấy để lập bản vẽ.');
+      return drawing;
+    });
+  }
 
   private compound(bodyIds: string[], scope: Scope) {
     if (!bodyIds.length) fail('Hãy chọn ít nhất một vật thể để xuất.'); const shapes = bodyIds.map(id => this.body(id).handle); return shapes.length === 1 ? shapes[0] : scope.own(this.k.makeCompound(shapes));

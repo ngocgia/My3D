@@ -1,0 +1,88 @@
+import {layoutDrawing,svg,dxf,pdf} from '../src/drawing.ts';
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {OcctAdapter} from '../src/kernel/OcctAdapter.ts';
+import {replay} from '../src/kernel/replay.ts';
+import {makeProfile} from '../src/profiles.ts';
+
+let kernel;
+before(async()=>{
+ const bytes=await readFile('assets/kernel/occt-wasm.wasm');
+ kernel=new OcctAdapter({wasm:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)});
+ await kernel.initialize();
+});
+after(()=>kernel.dispose());
+const near=(a,b,eps=1e-5)=>assert.ok(Math.abs(a-b)<eps,a+' khác '+b);
+const run=async(...commands)=>(await replay(kernel,commands.map((f,i)=>({...f,id:'s'+i,name:'Mẫu'}))))[0];
+const primitive={type:'primitive',outputBodyId:'b',width:20,height:5,depth:20,position:[0,0,0],rotationDeg:[0,0,0]};
+const circle={kind:'circle',points:[[0,0],[2,0]]};
+const rect={kind:'rectangle',points:[[-2,-2],[2,2]]};
+test('Khối cầu, nón và xuyến có đáy Z bằng 0 và thể tích đúng',async()=>{
+ for(const [kind,volume] of [['sphere',4000*Math.PI/3],['cone',500*Math.PI/3],['torus',2*Math.PI**2*7.5*2.5**2]]){
+   const m=await run({...primitive,kind});
+   near(m.volumeMm3,volume);near(m.boundingBox.min[2],0);
+ }
+ await assert.rejects(run({...primitive,kind:'torus',height:10}),/Đường kính/);
+});
+test('Đùn tròn và elip theo hai hướng, giữ đúng bán trục',async()=>{
+ const c=await run({type:'extrude',...circle,value:10,symmetric:true,z:3});
+ near(c.volumeMm3,40*Math.PI);near(c.boundingBox.min[2],-2);
+ assert.ok(c.faces.some(f=>f.surfaceType==='cylinder'));
+ for(const [x,y] of [[2,4],[4,2]]){
+   const e=await run({type:'extrude',kind:'ellipse',points:[[0,0],[x,y]],value:-10});
+   // OpenCASCADE tích phân số trên mặt elip. Cho phép sai số tương đối một phần triệu.
+   near(e.volumeMm3,80*Math.PI,80*Math.PI*1e-6);near(e.boundingBox.max[0],x);near(e.boundingBox.max[1],y);
+ }
+});
+test('Đùn cắt tròn và giao trực tiếp, giữ mã khối đích',async()=>{
+ for(const mode of ['subtract','intersect']){
+  const m=await run({...primitive,kind:'box'},{type:'extrude',...circle,mode,target:'b',value:10});
+  assert.equal(m.bodyId,'b');near(m.volumeMm3,mode==='subtract'?2000-20*Math.PI:20*Math.PI);
+ }
+});
+test('Quét biên dạng qua góc vuông và dựng lại không rò rỉ khối',async()=>{
+ for(const outline of [circle,rect]){
+   const path=[[0,0],[0,10],[10,10]];
+   const m=await run({type:'sweep',outline,path});
+   near(m.volumeMm3,outline===circle?80*Math.PI:320,.001);
+   assert.equal(kernel.getStats().bodyCount,1);
+ }
+ await assert.rejects(run({type:'sweep',outline:rect,path:[[0,0],[0,0]]}),/trùng/);
+ kernel.disposeAll();assert.equal(kernel.getStats().handleCount,0);
+});
+test('Chuyển tiếp mặt cắt tạo nón cụt và nối ba tầng',async()=>{
+ const sections=[{outline:circle,z:0},{outline:{kind:'circle',points:[[0,0],[4,0]]},z:12}];
+ near((await run({type:'loft',sections,ruled:true})).volumeMm3,112*Math.PI);
+ const three=[0,10,20].map(z=>({outline:rect,z}));
+ near((await run({type:'loft',sections:three,ruled:false})).volumeMm3,320);
+ await assert.rejects(run({type:'loft',sections:sections.reverse(),ruled:true}),/Cao độ/);
+});
+test('Phác thảo suy biến bị từ chối và dự án đa giác cũ vẫn đọc được',async()=>{
+ assert.throws(()=>makeProfile({kind:'ellipse',points:[[2,0],[2,4]]},'e'));
+ near((await run({type:'extrude',points:[[0,0],[5,0],[5,4]],value:3})).volumeMm3,30);
+});
+test('Chiếu khối có lỗ, lọc nét trùng và xuất PDF, SVG, DXF đơn vị mm',async()=>{
+ const box={...primitive,kind:'box'};
+ await run(box);
+ const initial=kernel.getStats().handleCount;
+ const v=await kernel.projectView2D(['b'],[0,0,1],[0,1,0]);
+ assert.equal(v.visibleSegments.length,4);assert.equal(v.hiddenSegments.length,0);
+ assert.equal(kernel.getStats().handleCount,initial);
+ await run(box,{type:'extrude',...circle,mode:'subtract',target:'b',value:20});
+ const views=[];
+ for(const [dir,up] of [[[0,-1,0],[0,0,1]],[[0,0,1],[0,1,0]],[[1,0,0],[0,0,1]]]){
+   views.push(await kernel.projectView2D(['b'],dir,up));
+ }
+ assert.ok(views[0].hiddenSegments.length>=2);
+ assert.ok(views[1].visibleSegments.length>10);
+ const layout=layoutDrawing(views,'A4',true,-1);
+ assert.ok(layout.hidden.length>0);
+ assert.equal(layoutDrawing(views,'A3',false,0).hidden.length,0);
+ assert.match(svg(layout),/297mm/);
+ const document=pdf(layout);
+ assert.ok(document.startsWith('%PDF-1.4'));
+ assert.equal(document.indexOf('xref'),Number(document.split('startxref\n')[1].split('\n')[0]));
+ assert.match(dxf(views[0],true),/NET_KHUAT/);
+ assert.doesNotMatch(dxf(views[0],false),/NET_KHUAT/);
+});

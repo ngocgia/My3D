@@ -91,7 +91,18 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         show(next);committed=msg.steps;
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
       }
-      if(msg.type==='cadSelect')highlight(msg.id,msg.pick);
+      if(msg.type==='cadSelect'){
+        for(const [id,mesh] of meshes)mesh.visible=!msg.hidden?.includes(id);
+        highlight(msg.id,msg.pick);
+      }
+      if(msg.type==='cadDrawing'){
+        const ids=msg.id?[msg.id]:bodies.map(b=>b.bodyId);
+        const views=[];
+        for(const [direction,up] of [[[0,-1,0],[0,0,1]],[[0,0,1],[0,1,0]],[[1,0,0],[0,0,1]]]){
+          views.push(await bridge.call('projectView2D',[ids,direction,up]));
+        }
+        send({type:'drawingReady',views});
+      }
       if(msg.type==='cadExport'){
         const bytes=await bridge.call<Uint8Array>('exportFormat',[bodies.map(b=>b.bodyId),msg.format]);
         if(bytes.length>MAX_KERNEL_BYTES)throw Error('Tệp xuất vượt 32 MB.');

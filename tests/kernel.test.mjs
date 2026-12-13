@@ -76,7 +76,7 @@ test('Đùn đa giác có lỗ trên mặt phẳng định hướng giữ đúng
   const [shape] = await adapter.extrude(plane, [profile], extrusion('dun-lo', { distanceMm: 5 }));
   near(shape.volumeMm3, (400 - 16) * 5);
   vecNear(shape.boundingBox.min, [0, 20, 20]); vecNear(shape.boundingBox.max, [20, 25, 40]);
-  assert.equal(adapter.getStats().profileBoundaryMode, 'polygonal'); assert.ok(adapter.getStats().warnings.length);
+  assert.equal(adapter.getStats().profileBoundaryMode, 'polygonal-and-analytic'); assert.ok(adapter.getStats().warnings.length);
 });
 
 test('Đùn đối xứng và hai phía tuân thủ khoảng cách', async () => {
@@ -159,7 +159,7 @@ test('Giới hạn hiển thị không làm commit dở dang và không quảng 
   const limited = new OcctAdapter({wasm,maxTrianglesPerBody:1});
   try { await limited.initialize(); await assert.rejects(limited.createPrimitive(primitive()), error=>error instanceof KernelError && error.code==='MEMORY_LIMIT'); assert.equal(limited.getStats().handleCount,0); assert.equal(limited.getStats().bodyCount,0); }
   finally { limited.dispose(); }
-  await assert.rejects(adapter.sweep({}),error=>error.code==='UNSUPPORTED');
-  assert.equal(adapter.capabilities.supportedFeatures.includes('sweep'),false);
+  await assert.rejects(adapter.sweep({}),error=>error.code==='INVALID_INPUT');
+  assert.equal(adapter.capabilities.supportedFeatures.includes('sweep'),true);
   assert.equal(adapter.capabilities.supportedImports.includes('iges'),false);
 });

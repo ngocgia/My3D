@@ -1,12 +1,15 @@
 import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
-import type { CadFeature, TopoRef } from '../cad/schema.ts';
-import type { ClosedProfile2D } from '../cad/sketch.ts';
+import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
+import {makeProfile,type Section,type Outline,type Shape2D,type Point} from '../profiles.ts';
+type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
 export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
-  | {id:string; name:string; type:'extrude'|'revolve'; points:[number,number][]; value:number}
+  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number}&Options)
+  | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
+  | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
   | {id:string; name:string; type:'delete'; bodyId:string};
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
@@ -40,15 +43,21 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
       case 'patternLinear': result=await kernel.patternLinear(f); break;
       case 'patternCircular': result=await kernel.patternCircular(f); break;
       case 'splitBody': result=await kernel.splitBody(f); bodies.delete(f.bodyId); break;
-      case 'extrude': case 'revolve': {
-        const outer=f.points.map(([x,y])=>({x,y}));
-        const area=outer.reduce((s,p,i)=>{const q=outer[(i+1)%outer.length];return s+p.x*q.y-p.y*q.x},0)/2;
-        if(!area || outer.length>256) throw Error('Biên dạng không hợp lệ.');
-        if(area<0) outer.reverse();
-        const profile:ClosedProfile2D={id:f.id,outer,holes:[],areaMm2:Math.abs(area),centroid:{x:0,y:0},sourceEntityIds:[]};
-        const common={id:f.id,name:f.name,suppressed:false,sketchFeatureId:f.id,profileIds:[f.id],mode:'new' as const,targetBodyIds:[]};
+      case 'loft':case 'sweep':case 'extrude':case 'revolve': {
+        const common={id:f.id,name:f.name,suppressed:false,sketchFeatureId:f.id,profileIds:[f.id],mode:f.mode??'new',targetBodyIds:f.target?[f.target]:[]};
+        if(f.type==='loft'){
+          const sections=f.sections.map(({outline,z},i)=>({plane:{origin:[0,0,z],normal:[0,0,1],xAxis:[1,0,0]} as PlaneFrame,profile:makeProfile(outline,String(i))}));
+          if(sections.some(({plane},i)=>i>0&&plane.origin[2]<=sections[i-1].plane.origin[2]))throw Error('Cao độ phải tăng dần.');
+          result=await kernel.loft({...common,type:'loft',sections:sections.map(({profile})=>({sketchFeatureId:f.id,profileId:profile.id})),guideEntityIds:[]},sections,f.ruled);
+          break;
+        }
+        if(f.type==='sweep'){
+          result=await kernel.sweep({...common,type:'sweep',profileSketchId:f.id,profileId:f.id,pathSketchId:f.id,pathEntityIds:f.path.map((_,i)=>String(i))},makeProfile(f.outline,f.id),f.path.map(([x,z])=>[x,0,z]));
+          break;
+        }
+        const profile=makeProfile({kind:f.kind??'polygon',points:f.points},f.id);
         result=f.type==='extrude'
-          ?await kernel.extrude({origin:[0,0,0],normal:[0,0,1],xAxis:[1,0,0]},[profile],{...common,type:'extrude',distanceMm:f.value,symmetric:false,draftAngleDeg:0})
+          ?await kernel.extrude({origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]},[profile],{...common,type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
           :await kernel.revolve({origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},[profile],{...common,type:'revolve',axisOrigin:[0,0,0],axisDirection:[0,0,1],angleDeg:f.value});
         break;
       }
