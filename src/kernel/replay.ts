@@ -17,8 +17,10 @@ type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 export type StepFlags = {suppressed?:boolean; stop?:boolean; exprs?:Record<string,string>};
 export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   // ref: dấu nhận dạng cạnh hoặc mặt lúc chọn, để phát hiện mất tham chiếu sau khi sửa bước phía trước.
-  | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number; ref?:TopoSig}
-  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame}&Options)
+  // more: các cạnh hoặc mặt thêm trên cùng vật thể (bo, vát, khoét nhiều chỗ một bước); value2: khoảng vát thứ hai; outward: khoét vỏ ra ngoài.
+  | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number; ref?:TopoSig; more?:{index:number;ref?:TopoSig}[]; value2?:number; outward?:boolean}
+  // second: khoảng đùn về phía ngược lại; through: xuyên hết vật thể đích; until: đùn tới một mặt phẳng song song.
+  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame; second?:number; through?:boolean; until?:{bodyId:string;index:number;ref?:TopoSig}}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
@@ -75,23 +77,53 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         // Mặt phẳng phác thảo tùy chỉnh: đùn dời theo pháp tuyến một đoạn z, quay quanh trục Y cục bộ qua gốc.
         const frame=f.plane?planeAxes(f.plane):undefined;
         const extrudePlane:PlaneFrame=frame?{origin:frame.o.map((v,i)=>v+frame.z[i]*(f.z??0)) as PlaneFrame['origin'],normal:frame.z,xAxis:frame.x}:{origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]};
+        let distance=f.value,symmetric=!!f.symmetric,second=f.type==='extrude'?f.second??0:0;
+        if(f.type==='extrude'&&f.until){
+          // Đùn tới mặt: khoảng cách có dấu từ mặt phác thảo tới mặt đích, tính lại mỗi lần dựng.
+          const tb=bodies.get(f.until.bodyId);
+          if(!tb)throw new StepError(`Bước "${f.name}": không còn vật thể chứa mặt đích.`,f.id,false);
+          const problem=refProblem(tb,'face',f.until.index,f.until.ref);
+          if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu mặt đích: ${problem}. Hãy chọn lại.`,f.id,true);
+          const pf=tb.faces[f.until.index].planeFrame;
+          if(!pf)throw new StepError(`Bước "${f.name}": mặt đích phải là mặt phẳng.`,f.id,false);
+          const n=extrudePlane.normal,ln=Math.hypot(...n),m=Math.hypot(...pf.normal);
+          if(Math.abs(n.reduce((a,v,i)=>a+v*pf.normal[i],0))/(ln*m)<0.999)throw new StepError(`Bước "${f.name}": mặt đích phải song song với mặt phác thảo.`,f.id,false);
+          distance=pf.origin.reduce((a,v,i)=>a+(v-extrudePlane.origin[i])*n[i]/ln,0);
+          if(Math.abs(distance)<1e-6)throw new StepError(`Bước "${f.name}": mặt đích trùng mặt phác thảo.`,f.id,false);
+          symmetric=false;second=0;
+        }
+        if(f.type==='extrude'&&f.through){
+          // Xuyên hết: đùn hai phía đủ dài để vượt qua hộp bao của vật thể đích (hoặc mọi vật thể).
+          const list=f.target&&bodies.get(f.target)?[bodies.get(f.target)!]:[...bodies.values()];
+          if(!list.length)throw new StepError(`Bước "${f.name}": chưa có vật thể để đùn xuyên.`,f.id,false);
+          const n=extrudePlane.normal,ln=Math.hypot(...n);let reach=1;
+          for(const b of list){
+            const c=b.boundingBox.min.map((v,i)=>(v+b.boundingBox.max[i])/2),diag=Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]));
+            reach=Math.max(reach,Math.abs(c.reduce((a,v,i)=>a+(v-extrudePlane.origin[i])*n[i]/ln,0))+diag);
+          }
+          distance=2*reach+2;symmetric=true;second=0;
+        }
         result=f.type==='extrude'
-          ?await kernel.extrude(extrudePlane,profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
+          ?await kernel.extrude(extrudePlane,profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:distance,symmetric,draftAngleDeg:0,...(second>0?{secondDistanceMm:second}:{})})
           :await kernel.revolve(frame?{origin:frame.o,normal:frame.z,xAxis:frame.x}:{origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'revolve',axisOrigin:frame?frame.o:[0,0,0],axisDirection:frame?frame.y:[0,0,1],angleDeg:f.value});
         break;
       }
       case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': {
         const b=bodies.get(f.bodyId);
         if(!b)throw new StepError(`Bước "${f.name}": không còn vật thể cần sửa.`,f.id,false);
-        const problem=refProblem(b,f.type==='fillet'||f.type==='chamfer'?'edge':'face',f.index,f.ref);
-        if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu: ${problem}. Hãy chọn lại.`,f.id,true);
+        const kind=f.type==='fillet'||f.type==='chamfer'?'edge':'face',picks=[{index:f.index,ref:f.ref},...(f.more??[])];
+        for(const p of picks){
+          const problem=refProblem(b,kind,p.index,p.ref);
+          if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu: ${problem}. Hãy chọn lại.`,f.id,true);
+        }
+        if(f.type==='offsetFace'&&picks.length>1)throw new StepError(`Bước "${f.name}": dịch mặt chỉ nhận một mặt mỗi bước.`,f.id,false);
         const common={id:f.id,name:f.name,suppressed:false,bodyId:f.bodyId};
         if(f.type==='fillet'||f.type==='chamfer'){
-          const edges:TopoRef[]=[{bodyId:f.bodyId,kind:'edge',entityId:b.edges[f.index].edgeId}];
-          result=[f.type==='fillet'?await kernel.fillet({...common,type:'fillet',edges,radiusMm:f.value}):await kernel.chamfer({...common,type:'chamfer',edges,distanceMm:f.value})];
+          const edges:TopoRef[]=picks.map(p=>({bodyId:f.bodyId,kind:'edge',entityId:b.edges[p.index].edgeId}));
+          result=[f.type==='fillet'?await kernel.fillet({...common,type:'fillet',edges,radiusMm:f.value}):await kernel.chamfer({...common,type:'chamfer',edges,distanceMm:f.value,...(f.value2!==undefined?{secondDistanceMm:f.value2}:{})})];
         }else{
-          const faces:TopoRef[]=[{bodyId:f.bodyId,kind:'face',entityId:b.faces[f.index].faceId}];
-          result=[f.type==='shell'?await kernel.shell({...common,type:'shell',openFaces:faces,thicknessMm:f.value,outward:false}):await kernel.offsetFace({...common,type:'offsetFace',faces,distanceMm:f.value})];
+          const faces:TopoRef[]=picks.map(p=>({bodyId:f.bodyId,kind:'face',entityId:b.faces[p.index].faceId}));
+          result=[f.type==='shell'?await kernel.shell({...common,type:'shell',openFaces:faces,thicknessMm:f.value,outward:!!f.outward}):await kernel.offsetFace({...common,type:'offsetFace',faces,distanceMm:f.value})];
         }
         break;
       }
