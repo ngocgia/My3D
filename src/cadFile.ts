@@ -8,6 +8,7 @@ import { migrateV1ToV2 } from './cad/schema.ts';
 import { sanitizeItems, type ItemState } from './itemState.ts';
 import { sanitizeDraft, type SketchDraft } from './sketchDoc.ts';
 import { profileFromRegion, type RegionData } from './profiles.ts';
+import { sanitizePlane } from './sketchPlane.ts';
 
 export const CAD_FILE_FORMAT = 'my3d-cad';
 export const CAD_FILE_VERSION = 1;
@@ -152,6 +153,7 @@ export function sanitizeStep(raw: unknown): Step {
       if (s.symmetric !== undefined) step.symmetric = bool(s.symmetric, 'Tùy chọn đối xứng');
       if (s.z !== undefined) step.z = num(s.z, 'Cao độ');
       if (s.regions !== undefined) step.regions = regions(s.regions);
+      if (s.plane !== undefined) { const p = plane(s.plane); if (!sanitizePlane(p)) fail('Mặt phẳng phác thảo không hợp lệ.'); step.plane = sanitizePlane(p); }
       return step;
     }
     case 'loft': {
