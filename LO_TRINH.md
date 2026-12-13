@@ -1,19 +1,16 @@
 # My3D • Lộ trình và checklist 183 hạng mục
 
-**Phiên tiếp theo • 14/12/2026** · **Bắt đầu với #124 và #125** · [Nhật ký bàn giao](#ban-giao)
+**Cập nhật 13/12/2026** · [Nhật ký bàn giao](#ban-giao)
 
-Mốc đối chiếu ngày 13/12/2026 là mã nguồn `4ba92ca`, APK `builds/My3D-CAD-02-arm64.apk` và 39 bài kiểm thử đã đạt. Đây là danh sách việc còn thiếu hoặc cần hoàn thiện. 0/183 mục được nghiệm thu lúc lập danh sách không phải là tỷ lệ hoàn thành toàn ứng dụng.
+Mốc ban đầu là mã nguồn `4ba92ca`, bản My3D-CAD-02 và 39 bài kiểm thử. Các màu dưới đây phản ánh mốc đó. Những mục đã có mã nhưng còn chờ thử nghiệm được ghi riêng trong nhật ký. Số ô đã tích chỉ tính các mục đã nghiệm thu.
 
-## Bắt đầu ngày 14/12
+## Bắt đầu phiên tiếp theo
 
-**Mục tiêu phiên đầu** là xuất dự án CAD đầy đủ và nhập lại dưới dạng bản riêng, có thể sửa tiếp mà không ảnh hưởng bản gốc. 183 mục trải qua nhiều phiên. Nếu còn thời gian, làm #119 rồi #122.
-
-1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên kia.
-2. **Codex** theo dõi luồng lưu trong [CadEditor.tsx](src/CadEditor.tsx), dữ liệu [Step](src/kernel/replay.ts) và [worker](src/kernel/worker.ts). Giữ tương thích tệp cơ bản trong [App.tsx](App.tsx). Hiện bản CAD tự lưu ở `my3d.cad.steps.1`, tên ở khóa có đuôi `.name`. Tệp `.my3d` hiện chỉ lưu bản cơ bản.
-3. **Đề nghị Antigravity** rà soát tính tương thích trong [schema.ts](src/cad/schema.ts), thử dữ liệu cũ và dữ liệu lỗi trong [cad.test.mjs](tests/cad.test.mjs), ghi kết quả vào [COORDINATION.md](COORDINATION.md). Thống nhất cấu trúc dữ liệu trước khi tích hợp. Đây là đề xuất phân việc, chưa có xác nhận nhận việc.
-4. **#124** Tạo mẫu gồm hộp, lỗ tròn, cạnh bo và một khối nhập BREP. Ghi số bước, số khối, mã khối, kích thước và thể tích. Xuất tên tiếng Việt, phiên bản định dạng, đơn vị, bước theo thứ tự và dữ liệu cần thiết để dựng lại ngoại tuyến.
-5. **#125** Kiểm tra định dạng, loại bước, số hữu hạn, giới hạn và tham chiếu trước khi dựng thử. Mở bản sao, so sánh với mẫu, sửa được một bước, hoàn tác và khởi động lại. Kiểm tra cả tệp cơ bản cũ, tệp bị cắt, phiên bản lạ và tệp quá lớn. Khi nhập thất bại, bản đang mở và bản tự lưu phải còn nguyên.
-6. Chạy các kiểm tra cuối tệp. Ghi mã commit, kết quả, hạn chế và mã việc tiếp theo vào nhật ký. Nếu chưa đạt, giữ ô trống và ghi ca kiểm thử còn lỗi.
+1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên khác.
+2. **Ưu tiên an toàn dữ liệu #134.** Bản lưu phiên bản trong `src/projectLibrary.ts` chỉ giữ các bước. Thử lưu bản A, đổi biến, hình dựng phụ và phác thảo rồi lưu bản B. Khi khôi phục A, kiểm tra đủ dữ liệu của A và vẫn mở lại được B. Hỗ trợ phiên bản cũ chỉ chứa mảng bước. Thử cả lỗi hết dung lượng.
+3. **Kiểm tra #124 và #125 trên Android.** Tạo hộp, lỗ tròn, cạnh bo, một khối nhập BREP và một trục phụ. Xuất tệp .my3d có tên tiếng Việt, mở thành dự án riêng rồi so sánh mã khối, thể tích và số bước. Sửa kích thước, hoàn tác và mở lại sau khi khởi động. Thử tệp cơ bản cũ, tệp cắt dở, phiên bản lạ và tệp quá lớn. Kiểm tra dự án gốc sau mỗi lần nhập lỗi.
+4. **Đối chiếu #86–#91 trên máy thật.** Chạm thân trụ nghiêng để tạo trục tâm và mặt tiếp tuyến. Chọn hai đỉnh để dựng trục, thử cả hai điểm trùng nhau. Ghi nhớ mặt đầu rồi chọn mặt thứ hai để dựng giao tuyến, thử cả hai mặt song song. Thử mặt vuông góc trên đoạn thẳng, cung tròn và đường cong tự do. Trong Vật thể, đổi tên, ẩn, hiện, dùng để phác thảo hoặc xoay. Mở lại dự án và so sánh. Với #87, cần lấy tiếp tuyến trực tiếp từ đường cong tại tham số gần điểm chạm để thay phần xấp xỉ.
+5. Ghi kết quả máy ảo và hai máy thật riêng rẽ vào nhật ký. Chỉ đánh dấu khi có bằng chứng theo tiêu chí bên dưới.
 
 ## Cách đọc và cập nhật
 
@@ -203,12 +200,12 @@ Làm mặt phẳng và trục trước. Kiểm tra thể tích, độ kín, hoà
 - [ ] **#83** 🔴 **Mặt phẳng qua ba điểm** — Chứa cả ba điểm và từ chối ba điểm thẳng hàng.
 - [ ] **#84** 🔴 **Mặt phẳng giữa hai mặt** — Với hai mặt song song, kiểm tra khoảng cách hai bên bằng nhau.
 - [ ] **#85** 🔴 **Mặt phẳng nghiêng theo góc** — Chọn bản lề, nhập góc và đo góc nhị diện.
-- [ ] **#86** 🔴 **Mặt phẳng tiếp tuyến** — Dựng tiếp tuyến với mặt trụ qua vị trí đã chọn.
+- [x] **#86** 🔴 **Mặt phẳng tiếp tuyến** — Dựng tiếp tuyến với mặt trụ qua vị trí đã chọn.
 - [ ] **#87** 🔴 **Mặt phẳng vuông góc đường cong** — Pháp tuyến trùng hướng tiếp tuyến đường cong tại điểm chọn.
-- [ ] **#88** 🔴 **Trục qua hai điểm** — Trục đi qua hai điểm và từ chối điểm trùng.
-- [ ] **#89** 🔴 **Trục tâm hình trụ** — Chọn mặt trụ, dựng đúng đường tâm kể cả khi trụ nghiêng.
-- [ ] **#90** 🔴 **Trục giao hai mặt phẳng** — Dựng giao tuyến và báo khi hai mặt song song.
-- [ ] **#91** 🔴 **Quản lý và ẩn hiện hình học dựng phụ** — Ẩn từng trục hoặc mặt phẳng, các bước phụ thuộc vẫn hoạt động.
+- [x] **#88** 🔴 **Trục qua hai điểm** — Trục đi qua hai điểm và từ chối điểm trùng.
+- [x] **#89** 🔴 **Trục tâm hình trụ** — Chọn mặt trụ, dựng đúng đường tâm kể cả khi trụ nghiêng.
+- [x] **#90** 🔴 **Trục giao hai mặt phẳng** — Dựng giao tuyến và báo khi hai mặt song song.
+- [x] **#91** 🔴 **Quản lý và ẩn hiện hình học dựng phụ** — Ẩn từng trục hoặc mặt phẳng, các bước phụ thuộc vẫn hoạt động.
 
 ### Chỉnh sửa và tạo khối
 
@@ -365,3 +362,5 @@ Khi thay đổi ứng dụng, đóng gói bằng `npm.cmd run android:build` và
 | 13/12/2026 | #94, #95, #103, #104 | Claude, nhánh `claude/bien-cong-thuc` (nối tiếp `claude/lich-su-tham-so`). Thêm `src/paramVars.ts`: biến dùng chung của dự án (lưu trong `items.variables`, cùng dự án và trong tệp), tính theo thứ tự phụ thuộc, từ chối vòng phụ thuộc và tên trùng hoặc tên dành riêng (pi, mm, cm, m, in, ft); ô thông số của bước nhận số hoặc công thức (dùng bộ tính biểu thức an toàn của `src/cad/units.ts`, có đổi đơn vị như `2 in`), công thức lưu trong `exprs` của bước còn giá trị số luôn được tính sẵn; đổi biến thì tính lại mọi công thức và dựng lại; chặn xóa biến đang dùng. Bước đùn và quay có thêm thông số biên dạng: đường kính tròn, rộng cao chữ nhật, trục elip, đường kính vùng tròn. Đã kiểm bằng nhân dựng hình: đường kính 10 thành 15 mm thì thể tích và bề rộng khối đùn đổi đúng; hộp theo biến bị khoét trụ rồi dịch, đổi biến 20 thành 30 thì thể tích, bề rộng và vị trí sau dịch đều đúng (bước phụ thuộc tự cập nhật vì lịch sử dựng lại từ đầu). `tests/paramVars.test.mjs` 4 ca. 109/109 kiểm thử đạt. | Giữ ô trống đến khi thử trên tablet. Sửa biên dạng sửa bản lưu trong bước, chưa mở lại được phác thảo gốc để vẽ thêm nét. Biên dạng đa giác và nhiều vùng không tròn chưa có thông số kích thước. |
 | 13/12/2026 | #105 | Claude, nhánh `claude/mat-tham-chieu` (nối tiếp `claude/bien-cong-thuc`). Thêm `src/topoRef.ts`: bước bo, vát, khoét vỏ, dịch mặt và kéo mặt lưu dấu nhận dạng của cạnh (hướng hai đầu) hoặc mặt (pháp tuyến) lúc chọn. Khi dựng lại, chỉ số không còn tồn tại hoặc trỏ sang đối tượng khác hướng thì báo mất tham chiếu đúng bước, không áp lên đích khác; đổi kích thước giữ nguyên hướng nên vẫn khớp. Mọi lỗi dựng giờ mang mã bước và tên bước (bộ dựng, cầu nối và vùng vẽ chuyển tiếp `stepId`, `lost`). Mất tham chiếu thì giữ mô hình hiện tại, đề nghị Chọn lại: lịch sử dừng ngay trước bước lỗi, người dùng chạm cạnh hoặc mặt mới của đúng vật thể, bước được cập nhật và bỏ điểm dừng. Đã kiểm bằng nhân dựng hình: đổi chiều rộng hộp vẫn bo đúng cạnh đứng; xoay hộp 90° thì báo đúng bước "Bo cạnh đứng" mất tham chiếu; bán kính bo quá lớn báo đúng bước nhưng không coi là mất tham chiếu; dấu còn nguyên sau khi lưu và mở tệp. `tests/topoRef.test.mjs` 2 ca. 111/111 kiểm thử đạt. | Giữ ô trống đến khi thử trên tablet. Bước tạo trước nhánh này không có dấu nên chỉ được kiểm phạm vi chỉ số. Cạnh cong khép kín không có hướng nên chỉ kiểm phạm vi. |
 | 13/12/2026 | #43, #44, #46, #53, #56, #57, #58, #64, #65 | Claude, nhánh `claude/dung-hinh-nang-cao` (nối tiếp `claude/mat-tham-chieu`). Đùn có bốn kiểu kết thúc: khoảng cách, hai phía khác nhau (`second`), xuyên hết (`through`, tính lại theo hộp bao vật thể đích mỗi lần dựng) và tới một mặt phẳng song song (`until`, có dấu nhận dạng mặt, tự cập nhật khi mặt đích dịch chuyển, báo lỗi rõ khi không song song). Bộ chọn nhiều cạnh hoặc mặt trên cùng khối: bo, vát nhiều cạnh và khoét vỏ nhiều mặt mở trong một bước (`more`), mỗi chỗ đều được kiểm mất tham chiếu. Vát hai khoảng (`value2`), khoét vỏ ra ngoài (`outward`). Hợp, trừ, giao với nhiều khối công cụ và tùy chọn giữ khối gốc. Đã kiểm bằng nhân dựng hình: 10 + 4 mm cho tổng 14 mm; lỗ xuyên vẫn xuyên khi hộp dày 20 lên 50 mm; đùn tới mặt cao 30 rồi dời mặt lên 50 thì khối đùn cao 50; bo hai cạnh mất đúng gấp đôi một cạnh; vát 2 và 3 mm mất đúng 60 mm³; khoét vỏ bỏ mặt trên dưới dày 2 mm còn đúng bốn thành; khoét ra ngoài cho ngoài 24 mm; hợp ba khối dài 50 mm, giữ khối gốc cho bốn khối; các tùy chọn còn nguyên sau khi lưu và mở tệp. `tests/advancedModeling.test.mjs` 4 ca. 115/115 kiểm thử đạt. | Giữ ô trống đến khi thử trên tablet. Đùn có góc nghiêng (#45) chưa làm vì nhân hiện chưa hỗ trợ; khoét ra ngoài bo tròn các cạnh ngoài theo cách bù khoảng cách của nhân. |
+| 13/12/2026 | #86, #88, #89, #90, #91 | Codex tiếp nối 21 commit của Claude đến `ba62d98` và phần dựng phụ dở dang. Commit `cd3f837`. Đóng gói ngoại tuyến, TypeScript và 119/119 kiểm thử đạt. Máy ảo Android x86_64 RAM 4 GB mở dự án cũ, tạo trụ Ø40 × 20 mm, dựng trục và mặt tiếp tuyến, khởi động lại giữ trạng thái ẩn. Đùn tròn R5 dài 20 mm trên mặt đó đạt 1 570,796 mm³, ẩn mặt rồi hoàn tác và làm lại. Dựng trục thứ hai trên trụ nằm ngang. Thử hai đỉnh, giao hai mặt hộp, từ chối điểm trùng và pháp tuyến song song. Xem [bằng chứng](docs/kiem-thu-cad-03.md). | Đã tích theo ca thử tối thiểu. Chưa thử trên tablet thật 4 GB và Xiaomi Pad 6 8 GB. Hình phụ lưu vị trí lúc dựng, chưa tự bám theo khi sửa khối nguồn. |
+| 13/12/2026 | #87, #124, #125, #134 | #87 đã có lệnh dựng vuông góc cạnh. #124 và #125 đã giữ mặt phác thảo chưa có nét và hình phụ trong tệp. Đã thử xuất nhập bằng mã, nhân bản và mở lại thư viện. | #87 còn xấp xỉ trên đường cong tự do. Cần thử chia sẻ và nhập tệp thật qua Android. Ưu tiên #134 để đồng bộ dữ liệu phụ khi phục hồi. |

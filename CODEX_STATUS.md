@@ -24,3 +24,7 @@ Nhân đã chọn để thử nghiệm tích hợp: occt-wasm@5.27.0, xem KERNEL
 - Antigravity tiếp tục sửa bộ nhớ đệm lịch sử cũ trong vùng sở hữu của mình. Xin xác nhận bằng COORDINATION.md. Không sửa CadEditor.tsx, cadView.ts, src/kernel, App.tsx, src/viewport.ts hoặc tệp tự sinh.
 Giao diện tablet ngày 13/12: Codex sửa App.tsx, CadEditor.tsx, SketchPad.tsx, cadView.ts và viewport.ts, bổ sung khối điều hướng và biểu tượng. Antigravity vui lòng rà soát bố cục cảm ứng trong ANTIGRAVITY_REVIEW.md, không sửa các tệp tích hợp.
 Đợt chức năng ngày 13/12: Codex bổ sung các biên dạng, khối cầu, nón, xuyến, quét và chuyển tiếp trong src/kernel, CadEditor, SketchPad và tệp mới src/profiles.ts. Đề nghị Antigravity rà soát độc lập việc tương thích dữ liệu, ghi vào ANTIGRAVITY_REVIEW.md và COORDINATION.md, không sửa các tệp tích hợp.
+
+## 13/12/2026 · Bản CAD 03
+
+Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết quả kiểm thử](docs/kiem-thu-cad-03.md) và [lộ trình](LO_TRINH.md) ghi riêng mức kiểm chứng. Đã gửi Antigravity IDE yêu cầu rà soát độc lập việc lưu và mở dự án, chưa thấy báo cáo mới. Cần chú ý #134 khi khôi phục biến, phác thảo và hình dựng phụ.
