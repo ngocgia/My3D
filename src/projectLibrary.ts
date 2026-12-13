@@ -11,14 +11,19 @@ export interface KeyValueStorage {
 }
 export type VersionEntry = { id: string; savedAt: number; stepCount: number; bytes: number; label?: string };
 // deletedAt có giá trị nghĩa là dự án nằm trong thùng rác, dữ liệu vẫn còn nguyên.
-export type ProjectEntry = { id: string; name: string; createdAt: number; updatedAt: number; stepCount: number; deletedAt?: number; versions?: VersionEntry[] };
-type Index = { version: 1; activeId: string | null; projects: ProjectEntry[] };
+export type ProjectEntry = { id: string; name: string; createdAt: number; updatedAt: number; stepCount: number; deletedAt?: number; versions?: VersionEntry[]; folderId?: string };
+export type FolderEntry = { id: string; name: string; createdAt: number };
+type Index = { version: 1; activeId: string | null; projects: ProjectEntry[]; folders?: FolderEntry[] };
 
 export const LIBRARY_KEY = 'my3d.library.v1';
 export const LEGACY_STEPS_KEY = 'my3d.cad.steps.1';
 const STEPS_PREFIX = 'my3d.cad.project.';
 export const stepsKey = (id: string) => STEPS_PREFIX + id + '.steps';
 export const MAX_PROJECTS = 200;
+export const thumbKey = (id: string) => STEPS_PREFIX + id + '.thumb';
+// Ảnh thu nhỏ JPEG dạng data URL, giữ nhỏ để không chiếm bộ nhớ cục bộ.
+export const MAX_THUMB_CHARS = 96 * 1024;
+export const MAX_FOLDERS = 50;
 export const versionKey = (id: string, version: string) => STEPS_PREFIX + id + '.v.' + version;
 // Bộ nhớ cục bộ Android mặc định khoảng 6 MB, nên giới hạn số và dung lượng phiên bản mỗi dự án.
 export const MAX_VERSIONS = 10;
@@ -40,6 +45,7 @@ function validEntry(v: unknown): v is ProjectEntry {
   if (!e || typeof e.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(e.id) || typeof e.name !== 'string'
     || ![e.createdAt, e.updatedAt, e.stepCount].every(n => Number.isFinite(n) && n >= 0)) return false;
   if (e.deletedAt !== undefined && !(Number.isFinite(e.deletedAt) && e.deletedAt >= 0)) return false;
+  if (e.folderId !== undefined && (typeof e.folderId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(e.folderId))) delete e.folderId;
   if (e.versions !== undefined) { if (!Array.isArray(e.versions)) return false; e.versions = e.versions.filter(validVersion).slice(-MAX_VERSIONS); }
   return true;
 }
@@ -75,9 +81,11 @@ export class ProjectLibrary {
         if (data?.version !== 1 || !Array.isArray(data.projects)) throw Error();
         const projects = data.projects.filter(validEntry).slice(0, MAX_PROJECTS);
         const ids = new Set(projects.map(p => p.id));
+        const folders = (Array.isArray(data.folders) ? data.folders : []).filter((f): f is FolderEntry => !!f && typeof f.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(f.id) && typeof f.name === 'string' && Number.isFinite(f.createdAt)).slice(0, MAX_FOLDERS);
+        for (const p of projects) if (p.folderId && !folders.some(f => f.id === p.folderId)) delete p.folderId;
         const live = projects.filter(p => p.deletedAt === undefined);
         const activeOk = data.activeId && ids.has(data.activeId) && live.some(p => p.id === data.activeId);
-        this.index = { version: 1, projects: projects.filter((p, i) => projects.findIndex(q => q.id === p.id) === i), activeId: activeOk ? data.activeId : live[0]?.id ?? null };
+        this.index = { version: 1, folders, projects: projects.filter((p, i) => projects.findIndex(q => q.id === p.id) === i), activeId: activeOk ? data.activeId : live[0]?.id ?? null };
         return this.index;
       } catch {
         // Chỉ mục hỏng: giữ bản lỗi rồi dựng lại từ các khóa dự án còn trên máy.
@@ -149,6 +157,7 @@ export class ProjectLibrary {
   }
   private async dropData(entry: ProjectEntry) {
     await this.storage.removeItem(stepsKey(entry.id));
+    await this.storage.removeItem(thumbKey(entry.id));
     for (const v of entry.versions ?? []) await this.storage.removeItem(versionKey(entry.id, v.id));
   }
   // Chụp trạng thái bước hiện đang lưu thành một phiên bản; bỏ qua nếu trùng phiên bản mới nhất.
@@ -210,7 +219,10 @@ export class ProjectLibrary {
       if (index.projects.length >= MAX_PROJECTS) throw Error('Đã đạt giới hạn ' + MAX_PROJECTS + ' dự án.');
       const raw = (await this.storage.getItem(stepsKey(id))) ?? '[]';
       const time = this.now(), entry: ProjectEntry = { id: this.newId(), name: cleanName(source.name + ' (bản sao)'), createdAt: time, updatedAt: time, stepCount: source.stepCount };
+      if (source.folderId) entry.folderId = source.folderId;
       await this.storage.setItem(stepsKey(entry.id), raw);
+      const thumb = await this.storage.getItem(thumbKey(id));
+      if (thumb !== null) await this.storage.setItem(thumbKey(entry.id), thumb);
       await this.writeIndex({ ...index, projects: [...index.projects, entry] });
       return entry;
     });
@@ -266,5 +278,54 @@ export class ProjectLibrary {
   // Giữ bản bước lỗi trước khi người dùng chọn mở bản trống.
   backupRaw(id: string): Promise<void> {
     return this.run(async () => { const raw = await this.storage.getItem(stepsKey(id)); if (raw !== null) await this.storage.setItem(stepsKey(id) + '.backup', raw); });
+  }
+
+  // Ảnh xem trước của dự án, chụp từ vùng vẽ sau mỗi lần dựng.
+  saveThumbnail(id: string, dataUrl: string): Promise<void> {
+    return this.run(async () => {
+      this.live(await this.load(), id);
+      if (!/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(dataUrl) || dataUrl.length > MAX_THUMB_CHARS) throw Error('Ảnh xem trước không hợp lệ.');
+      await this.storage.setItem(thumbKey(id), dataUrl);
+    });
+  }
+  thumbnails(ids: string[]): Promise<Record<string, string>> {
+    return this.run(async () => {
+      const out: Record<string, string> = {};
+      for (const id of ids) { const v = await this.storage.getItem(thumbKey(id)); if (v) out[id] = v; }
+      return out;
+    });
+  }
+
+  folders(): Promise<FolderEntry[]> { return this.run(async () => [...((await this.load()).folders ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'vi'))); }
+  createFolder(name: string): Promise<FolderEntry> {
+    return this.run(async () => {
+      const index = await this.load(), folders = index.folders ?? [];
+      if (folders.length >= MAX_FOLDERS) throw Error('Đã đạt giới hạn ' + MAX_FOLDERS + ' thư mục.');
+      const folder: FolderEntry = { id: 'f' + this.newId().slice(1), name: cleanName(name), createdAt: this.now() };
+      await this.writeIndex({ ...index, folders: [...folders, folder] });
+      return folder;
+    });
+  }
+  renameFolder(id: string, name: string): Promise<void> {
+    return this.run(async () => {
+      const index = await this.load();
+      if (!(index.folders ?? []).some(f => f.id === id)) throw Error('Không tìm thấy thư mục.');
+      await this.writeIndex({ ...index, folders: index.folders!.map(f => f.id === id ? { ...f, name: cleanName(name) } : f) });
+    });
+  }
+  // Xóa thư mục chỉ chuyển các dự án bên trong ra ngoài, không xóa dự án.
+  deleteFolder(id: string): Promise<void> {
+    return this.run(async () => {
+      const index = await this.load();
+      await this.writeIndex({ ...index, folders: (index.folders ?? []).filter(f => f.id !== id),
+        projects: index.projects.map(p => { if (p.folderId !== id) return p; const { folderId: _, ...rest } = p; return rest; }) });
+    });
+  }
+  moveToFolder(projectId: string, folderId: string | null): Promise<void> {
+    return this.run(async () => {
+      const index = await this.load(); this.live(index, projectId);
+      if (folderId !== null && !(index.folders ?? []).some(f => f.id === folderId)) throw Error('Không tìm thấy thư mục.');
+      await this.update(index, projectId, p => { const { folderId: _, ...rest } = p; return folderId ? { ...rest, folderId } : rest; });
+    });
   }
 }
