@@ -2,12 +2,12 @@ import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
-import {makeProfile,type Section,type Outline,type Shape2D,type Point} from '../profiles.ts';
+import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
 export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
-  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number}&Options)
+  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
@@ -55,10 +55,11 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
           result=await kernel.sweep({...common,type:'sweep',profileSketchId:f.id,profileId:f.id,pathSketchId:f.id,pathEntityIds:f.path.map((_,i)=>String(i))},makeProfile(f.outline,f.id),f.path.map(([x,z])=>[x,0,z]));
           break;
         }
-        const profile=makeProfile({kind:f.kind??'polygon',points:f.points},f.id);
+        // Nhiều vùng kín (có thể có lỗ) được đùn hoặc quay cùng lúc; không có thì dùng một biên dạng.
+        const profiles=f.regions?.length?f.regions.map((r,i)=>profileFromRegion(r,f.id+':'+i)):[makeProfile({kind:f.kind??'polygon',points:f.points},f.id)];
         result=f.type==='extrude'
-          ?await kernel.extrude({origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]},[profile],{...common,type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
-          :await kernel.revolve({origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},[profile],{...common,type:'revolve',axisOrigin:[0,0,0],axisDirection:[0,0,1],angleDeg:f.value});
+          ?await kernel.extrude({origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
+          :await kernel.revolve({origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'revolve',axisOrigin:[0,0,0],axisDirection:[0,0,1],angleDeg:f.value});
         break;
       }
       case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': {

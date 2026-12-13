@@ -36,3 +36,24 @@ export function makeProfile(outline:Outline,id:string):Profile{
   if(twice<0)outer.reverse();
   return {...common,outer,areaMm2:Math.abs(twice)/2,centroid:{x:cx/(3*twice),y:cy/(3*twice)}};
 }
+
+// Vùng kín tìm từ nhiều nét: biên ngoài, các lỗ, và đường tròn chính xác khi biên ngoài là một đường tròn.
+// Lỗ luôn là đa giác; lỗ tròn được lấy mẫu thành đa giác, chưa phải đường cong giải tích.
+export type RegionData={outer:Point[];holes?:Point[][];oval?:{cx:number;cy:number;rx:number;ry:number}};
+const ringArea=(pts:Point[])=>pts.reduce((s,p,i)=>{const q=pts[(i+1)%pts.length];return s+p[0]*q[1]-q[0]*p[1]},0)/2;
+const finitePts=(pts:Point[])=>pts.every(p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isFinite(n)&&Math.abs(n)<=100000));
+export function profileFromRegion(r:RegionData,id:string):Profile{
+  const holes=r.holes??[];
+  if(holes.length>32||holes.some(h=>h.length<3||h.length>256||!finitePts(h)))throw Error('Lỗ của vùng kín không hợp lệ.');
+  const holesArea=holes.reduce((s,h)=>s+Math.abs(ringArea(h)),0);
+  const hv=holes.map(h=>h.map(([x,y])=>({x,y})));
+  if(r.oval){
+    const {cx,cy,rx,ry}=r.oval;
+    if(![cx,cy,rx,ry].every(Number.isFinite)||Math.min(rx,ry)<1e-6||Math.max(rx,ry,Math.abs(cx),Math.abs(cy))>100000)throw Error('Đường tròn của vùng kín không hợp lệ.');
+    return {id,outer:[],holes:hv,sourceEntityIds:[],centroid:{x:cx,y:cy},areaMm2:Math.PI*rx*ry-holesArea,oval:{rx,ry}};
+  }
+  if(r.outer.length<3||r.outer.length>256||!finitePts(r.outer))throw Error('Biên vùng kín không hợp lệ.');
+  const base=makeProfile({kind:'polygon',points:r.outer},id);
+  if(base.areaMm2-holesArea<=1e-9)throw Error('Vùng kín có diện tích bằng 0.');
+  return {...base,holes:hv,areaMm2:base.areaMm2-holesArea};
+}

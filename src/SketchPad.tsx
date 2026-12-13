@@ -11,6 +11,10 @@ type Props = {
   onMove: (id: string, index: number, point: Point) => void;
   // Chế độ ràng buộc: chạm để chọn phần tử, kéo được mọi điểm.
   constrain?: {picked: SketchElement[]; onPick: (el: SketchElement | null) => void};
+  // Công cụ sửa nét (cắt, kéo dài): nhận vị trí chạm và bán kính bắt theo mm.
+  // Các vòng của vùng kín đang chọn, tô viền xanh lá.
+  highlight?: Point[][];
+  tapTool?: {hint: string; onTap: (at: Point, radiusMm: number) => void};
 };
 const hints: Record<StrokeKind, string> = {
   line: 'Chạm hai điểm để tạo đoạn thẳng', polyline: 'Chạm các điểm • Lưu nét để kết thúc mà không khép kín',
@@ -26,7 +30,7 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove, constrain}: Props) {
+export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight}: Props) {
   const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
@@ -51,7 +55,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
       onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true}
       onResponderGrant={e => {
         start.current = {x: e.nativeEvent.locationX, y: e.nativeEvent.locationY};
-        if ((!selected && !constrain) || path) return;
+        if ((!selected && !constrain) || path || tapTool) return;
         const c = toMm(e), hit = nearestHandle(draft, [c.x, c.y], 18 / unit, constrain ? undefined : selected!);
         if (hit) setDrag({...hit, at: draft.strokes.find(s => s.id === hit.id)!.points[hit.index]});
       }}
@@ -63,6 +67,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
         if (drag) { const d = drag; setDrag(null); if (!(constrain && tap)) { if (d.at !== draft.strokes.find(x => x.id === d.id)?.points[d.index]) onMove(d.id, d.index, d.at); return; } }
         if (!tap) return;
         const c = toMm(e);
+        if (tapTool) { tapTool.onTap([c.x, c.y], 18 / unit); return; }
         if (constrain) { constrain.onPick(elementAt(draft, [c.x, c.y], 18 / unit)); return; }
         // Khi chưa vẽ nét mới, chạm gần điểm của nét đã lưu để chọn nét đó.
         if (!points.length && !path) {
@@ -86,6 +91,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
           {active && s.points.map(([x, y], i) => <View key={'p' + i} style={{position: 'absolute', left: ox + x * unit - 9, top: oy - y * unit - 9, width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: '#0b6fe0', backgroundColor: '#fff'}} />)}
         </React.Fragment>;
       })}
+      {highlight?.map((ring, k) => ring.map((p, i) => <Segment key={'g' + k + '_' + i} a={p} b={ring[(i + 1) % ring.length]} ox={ox} oy={oy} unit={unit} color="#1f9d55" width={4} />))}
       {constrain?.picked.map(el => {
         if (el.kind === 'line') { const l = linePoints(draft, el.id); return l && <Segment key={el.id} a={l[0]} b={l[1]} ox={ox} oy={oy} unit={unit} color="#f08a24" width={5} />; }
         const p = el.kind === 'point' ? pointOf(draft, el.id) : draft.strokes.find(s => s.id + '/c' === el.id)?.points[1];
@@ -102,7 +108,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
       </View>
     </View>
     <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10}}>
-      <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
+      <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : tapTool ? tapTool.hint : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
       {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => setStep(n)} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? '#006bd4' : '#52677b'}}>{n} mm</Text></Pressable>)}
     </View>
   </View>;
