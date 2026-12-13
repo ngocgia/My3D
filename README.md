@@ -1,5 +1,7 @@
 # My3D
 
+**[Lộ trình và checklist 183 hạng mục](LO_TRINH.md)** · [Nhật ký bàn giao](LO_TRINH.md#ban-giao) · Xem tiến độ bằng `node scripts/kiem-tra-lo-trinh.mjs`.
+
 Ứng dụng dựng hình 3D dành cho tablet Android, giao diện tiếng Việt. Mã nguồn độc lập, lấy cảm hứng từ quy trình làm việc CAD trên tablet.
 
 ## Chạy dự án

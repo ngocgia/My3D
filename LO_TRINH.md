@@ -1,0 +1,347 @@
+# My3D • Lộ trình và checklist 183 hạng mục
+
+**Phiên tiếp theo • 14/12/2026** · **Bắt đầu với #124 và #125** · [Nhật ký bàn giao](#ban-giao)
+
+Mốc đối chiếu ngày 13/12/2026 là mã nguồn `4ba92ca`, APK `builds/My3D-CAD-02-arm64.apk` và 39 bài kiểm thử đã đạt. Đây là danh sách việc còn thiếu hoặc cần hoàn thiện. 0/183 mục được nghiệm thu lúc lập danh sách không phải là tỷ lệ hoàn thành toàn ứng dụng.
+
+## Bắt đầu ngày 14/12
+
+**Mục tiêu phiên đầu** là xuất dự án CAD đầy đủ và nhập lại dưới dạng bản riêng, có thể sửa tiếp mà không ảnh hưởng bản gốc. 183 mục trải qua nhiều phiên. Nếu còn thời gian, làm #119 rồi #122.
+
+1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên kia.
+2. **Codex** theo dõi luồng lưu trong [CadEditor.tsx](src/CadEditor.tsx), dữ liệu [Step](src/kernel/replay.ts) và [worker](src/kernel/worker.ts). Giữ tương thích tệp cơ bản trong [App.tsx](App.tsx). Hiện bản CAD tự lưu ở `my3d.cad.steps.1`, tên ở khóa có đuôi `.name`. Tệp `.my3d` hiện chỉ lưu bản cơ bản.
+3. **Đề nghị Antigravity** rà soát tính tương thích trong [schema.ts](src/cad/schema.ts), thử dữ liệu cũ và dữ liệu lỗi trong [cad.test.mjs](tests/cad.test.mjs), ghi kết quả vào [COORDINATION.md](COORDINATION.md). Thống nhất cấu trúc dữ liệu trước khi tích hợp. Đây là đề xuất phân việc, chưa có xác nhận nhận việc.
+4. **#124** Tạo mẫu gồm hộp, lỗ tròn, cạnh bo và một khối nhập BREP. Ghi số bước, số khối, mã khối, kích thước và thể tích. Xuất tên tiếng Việt, phiên bản định dạng, đơn vị, bước theo thứ tự và dữ liệu cần thiết để dựng lại ngoại tuyến.
+5. **#125** Kiểm tra định dạng, loại bước, số hữu hạn, giới hạn và tham chiếu trước khi dựng thử. Mở bản sao, so sánh với mẫu, sửa được một bước, hoàn tác và khởi động lại. Kiểm tra cả tệp cơ bản cũ, tệp bị cắt, phiên bản lạ và tệp quá lớn. Khi nhập thất bại, bản đang mở và bản tự lưu phải còn nguyên.
+6. Chạy các kiểm tra cuối tệp. Ghi mã commit, kết quả, hạn chế và mã việc tiếp theo vào nhật ký. Nếu chưa đạt, giữ ô trống và ghi ca kiểm thử còn lỗi.
+
+## Cách đọc và cập nhật
+
+- Mỗi mã được ghi đúng một lần trong checklist. Giữ nguyên mã khi đổi thứ tự ưu tiên. Mỗi dòng có tên việc và một phép thử tối thiểu.
+- Trạng thái **lúc lập danh sách** theo lần rà soát trước gồm 🔴 chưa có (117), 🟠 có một phần (23), 🔵 đã có mã liên quan, cần kiểm tra và tích hợp (43). Màu không thay thế kết quả thử trên ứng dụng.
+- Trạng thái **hiện tại** dùng `[ ]` cho việc còn mở và `[x]` khi đã tích hợp, kiểm thử đạt và có bằng chứng trong nhật ký. Nếu lỗi tái xuất, mở lại ô. Chạy `node scripts/kiem-tra-lo-trinh.mjs` để xem số đã xong theo giai đoạn và phát hiện thiếu hoặc trùng mã.
+- Mọi giai đoạn đều kiểm tra giao diện tiếng Việt, dữ liệu cũ, trải nghiệm cảm ứng và bộ nhớ. Phân biệt hình học B-rep với lưới hiển thị. Một số mục là đề xuất mở rộng My3D, không phải xác nhận Shapr3D có đủ mọi mục.
+
+## Thứ tự triển khai
+
+| Giai đoạn | Ưu tiên | Mã gốc | Số mục |
+|---|---|---|---:|
+| [G1 · Dự án và an toàn dữ liệu](#g1) | Rất cao | 124–125, 119–123, 134, 126–133 | 16 |
+| [G2 · Phác thảo và ràng buộc](#g2) | Rất cao | 1–24, 25–41 | 41 |
+| [G3 · Thao tác trực tiếp trên tablet](#g3) | Rất cao | 69–81, 42, 169–183 | 29 |
+| [G4 · Lịch sử và tham số](#g4) | Rất cao | 92–106 | 15 |
+| [G5 · Dựng hình nâng cao](#g5) | Cao | 82–91, 43–68 | 36 |
+| [G6 · Đo và bản vẽ kỹ thuật](#g6) | Cao | 107–118, 135–153 | 31 |
+| [G7 · Vật liệu, kết xuất và định dạng](#g7) | Sau nhóm cốt lõi | 154–168 | 15 |
+| [G8 · Đồng bộ, cộng tác và kiểm thử phát hành](#g8) | Sau lưu cục bộ | Ngoài 183 | 0 |
+| **Tổng** | | | **183** |
+
+<a id="g1"></a>
+
+## G1 · Dự án và an toàn dữ liệu
+
+Lưu, mở, nhân bản và phục hồi thiết kế mà không ghi đè dự án khác. Làm phần quản lý phác thảo và trục của #130 khi các loại đó đã có ở G2 và G5.
+
+### Sao lưu và mở bản CAD
+
+- [ ] **#124** 🔴 **Lưu toàn bộ lịch sử CAD vào tệp My3D** — Xuất tệp có phiên bản, tên, đơn vị, các bước, tham chiếu và dữ liệu nhập cần thiết.
+- [ ] **#125** 🔴 **Mở lại tệp My3D đầy đủ CAD** — Nhập thành dự án riêng, dựng lại và sửa tiếp được, tệp hỏng không làm mất bản đang mở.
+
+### Thư viện dự án
+
+- [ ] **#119** 🔴 **Màn hình quản lý nhiều dự án** — Tạo A và B, chỉnh riêng, khởi động lại và mở đúng từng dự án.
+- [ ] **#120** 🔴 **Ảnh thu nhỏ xem trước dự án** — Lưu lại sau khi đổi hình, ảnh đúng dự án và cập nhật.
+- [ ] **#121** 🔴 **Thư mục dự án** — Tạo, đổi tên và chuyển dự án giữa hai thư mục.
+- [ ] **#122** 🔴 **Nhân bản dự án** — Bản sao có mã riêng, sửa hoặc xóa bản sao không ảnh hưởng gốc.
+- [ ] **#123** 🔴 **Thùng rác và khôi phục dự án** — Đưa vào thùng rác rồi khôi phục đủ tên, hình và lịch sử.
+
+### Khôi phục phiên bản
+
+- [ ] **#134** 🔴 **Sao lưu tự động nhiều phiên bản** — Tạo ít nhất hai phiên bản, phục hồi bản trước mà vẫn giữ bản mới.
+
+### Quản lý vật thể và lựa chọn
+
+- [ ] **#126** 🔵 **Thư mục nhóm vật thể** — Chuyển hai khối vào nhóm và ẩn hiện cả nhóm.
+- [ ] **#127** 🔴 **Đổi tên từng vật thể** — Tên tồn tại qua dựng lại, hoàn tác và mở tệp.
+- [ ] **#128** 🔵 **Khóa vật thể chống chỉnh sửa** — Chặn sửa, dịch và xóa đến khi mở khóa.
+- [ ] **#129** 🟠 **Lưu trạng thái ẩn hiện vật thể** — Ẩn một khối, dựng thêm khối khác và mở lại vẫn giữ trạng thái.
+- [ ] **#130** 🔵 **Quản lý riêng khối, phác thảo, trục và mặt phẳng** — Lọc theo loại, chọn và định vị đúng phần tử trong vùng vẽ.
+- [ ] **#131** 🔴 **Tìm kiếm vật thể theo tên** — Tìm theo một phần tên tiếng Việt, xóa bộ lọc để hiện đủ.
+- [ ] **#132** 🔴 **Chọn nhiều vật thể bằng vùng quét** — Kéo vùng, kiểm tra tập được chọn và khả năng bỏ chọn.
+- [ ] **#133** 🔴 **Lọc lựa chọn theo mặt, cạnh, điểm và khối** — Mỗi bộ lọc chỉ cho chọn đúng loại hình học.
+
+<a id="g2"></a>
+
+## G2 · Phác thảo và ràng buộc
+
+Ưu tiên #23, #1, #2, #20 rồi #25–41. Kết nối nét với vùng kín và dựng khối. #19 dùng lại mặt phẳng từ G5, #24 cần kiểm thử bút cùng G3.
+
+### Phác thảo 2D
+
+- [ ] **#1** 🔴 **Vẽ đoạn thẳng độc lập** — Chọn hai điểm, lưu một đoạn mở và sửa chiều dài.
+- [ ] **#2** 🟠 **Vẽ đường liên tục không khép kín** — Kết thúc chuỗi ba đoạn mà không nối hai đầu, dùng lại làm đường dẫn.
+- [ ] **#3** 🔴 **Cung tròn qua ba điểm** — Cung đi qua cả ba điểm, báo lỗi khi chúng thẳng hàng.
+- [ ] **#4** 🔴 **Cung tròn theo tâm và bán kính** — Nhập tâm, bán kính và góc quét, kiểm tra hai chiều quay.
+- [ ] **#5** 🔵 **Đường cong Spline** — Vẽ qua các điểm, kéo điểm và dựng lại đúng đường cong sau khi mở tệp.
+- [ ] **#6** 🔴 **Đường cong bằng điểm điều khiển** — Kéo tay nắm để đổi độ cong mà vẫn giữ hai đầu.
+- [ ] **#7** 🔴 **Chữ nhật từ tâm** — Điểm đầu là tâm, thay rộng và cao vẫn giữ nguyên tâm.
+- [ ] **#8** 🔴 **Chữ nhật theo ba điểm** — Hai điểm định hướng cạnh, điểm thứ ba xác định chiều cao vuông góc.
+- [ ] **#9** 🔴 **Đa giác đều theo số cạnh** — Đổi từ 5 sang 6 cạnh và kiểm tra các cạnh bằng nhau.
+- [ ] **#10** 🔴 **Rãnh dài hai đầu tròn** — Hai cung tiếp tuyến với hai cạnh, sửa được bề rộng và chiều dài.
+- [ ] **#11** 🔵 **Cắt đoạn thừa (Trim)** — Chạm phần giữa hai giao điểm, chỉ phần đó bị xóa.
+- [ ] **#12** 🔴 **Kéo dài đường (Extend)** — Kéo tới giao điểm hợp lệ gần nhất, báo khi không giao.
+- [ ] **#13** 🔵 **Tạo đường song song (Offset)** — Nhập độ lệch hai phía, kiểm tra khoảng cách và góc nối.
+- [ ] **#14** 🔵 **Đối xứng phác thảo** — Chọn trục và phản chiếu các nét, giữ đúng khoảng cách đến trục.
+- [ ] **#15** 🔴 **Sao chép phác thảo theo dãy** — Đổi số lượng và bước, không nhân đôi nét gốc.
+- [ ] **#16** 🔴 **Đường dựng phụ** — Bật tắt tính chất dựng phụ, nét phụ không chia vùng đùn.
+- [ ] **#17** 🔴 **Chiếu cạnh 3D lên mặt phẳng** — Chọn cạnh và mặt phẳng, dùng nét chiếu để dựng hình mới.
+- [ ] **#18** 🔴 **Phác thảo trên mặt vật thể** — Vẽ trên mặt nghiêng, đùn theo đúng pháp tuyến của mặt.
+- [ ] **#19** 🔴 **Phác thảo trên mặt phẳng tùy chỉnh** — Lưu hệ trục cục bộ, mở lại vẫn đúng hướng và vị trí.
+- [ ] **#20** 🔴 **Kéo điểm chỉnh sửa biên dạng** — Kéo một đỉnh, các đoạn nối cập nhật và hoàn tác được.
+- [ ] **#21** 🔵 **Chọn nhiều vùng kín trong một phác thảo** — Tô sáng từng vùng và đùn đúng các vùng đã chọn.
+- [ ] **#22** 🔵 **Nhận diện biên dạng có lỗ** — Đùn hai vòng tròn đồng tâm thành ống rỗng, kiểm tra thể tích.
+- [ ] **#23** 🔴 **Lưu và sửa phác thảo độc lập** — Đóng ứng dụng trước khi đùn, mở lại và sửa được từng nét.
+- [ ] **#24** 🔴 **Nhận dạng hình vẽ bằng bút** — Vẽ gần tròn hoặc thẳng, cho phép nhận hoặc bỏ gợi ý chuẩn hóa.
+
+### Ràng buộc và kích thước
+
+- [ ] **#25** 🔵 **Ràng buộc nằm ngang** — Kéo một đầu đoạn, hai đầu vẫn cùng tọa độ Y.
+- [ ] **#26** 🔵 **Ràng buộc thẳng đứng** — Kéo một đầu đoạn, hai đầu vẫn cùng tọa độ X.
+- [ ] **#27** 🔵 **Ràng buộc song song** — Xoay đoạn thứ nhất, đoạn còn lại vẫn song song.
+- [ ] **#28** 🔵 **Ràng buộc vuông góc** — Thay đổi một cạnh, góc vẫn bằng 90°.
+- [ ] **#29** 🔵 **Ràng buộc tiếp tuyến** — Đổi bán kính, đường và cung vẫn tiếp xúc không cắt nhau.
+- [ ] **#30** 🔵 **Ràng buộc đồng tâm** — Dịch vòng ngoài, vòng trong giữ cùng tâm.
+- [ ] **#31** 🔵 **Ràng buộc trùng điểm** — Kéo một điểm, điểm ghép di chuyển cùng nó.
+- [ ] **#32** 🔵 **Ràng buộc bằng nhau** — Sửa một kích thước, phần tử ghép nhận cùng giá trị.
+- [ ] **#33** 🔵 **Ràng buộc trung điểm** — Đổi chiều dài đoạn, điểm ghim vẫn chia đoạn thành hai phần bằng nhau.
+- [ ] **#34** 🔵 **Ràng buộc đối xứng** — Kéo một bên, bên kia phản chiếu qua trục đã chọn.
+- [ ] **#35** 🔵 **Khóa và mở khóa hình học** — Khóa chặn kéo điểm, mở khóa cho phép chỉnh lại.
+- [ ] **#36** 🔴 **Tự động tạo ràng buộc khi vẽ** — Gợi ý khi gần ngang hoặc đứng, tắt được và không ép khi người dùng bỏ qua.
+- [ ] **#37** 🔴 **Biểu tượng ràng buộc trên hình** — Chọn biểu tượng để xem quan hệ, xóa đúng quan hệ đó.
+- [ ] **#38** 🔴 **Phân biệt phác thảo đủ và thiếu ràng buộc** — Báo đúng trạng thái khi thêm rồi gỡ kích thước cuối.
+- [ ] **#39** 🔴 **Cảnh báo xung đột ràng buộc** — Chỉ ra hai giá trị mâu thuẫn, giữ hình hợp lệ trước đó.
+- [ ] **#40** 🔴 **Nhập kích thước trực tiếp trên đường vẽ** — Chạm nhãn chiều dài, nhập 25,5 mm và kiểm tra độ dài.
+- [ ] **#41** 🟠 **Đổi kích thước và tự cập nhật hình học** — Đổi kích thước một cạnh, hình vẫn kín và các ràng buộc vẫn đúng.
+
+<a id="g3"></a>
+
+## G3 · Thao tác trực tiếp trên tablet
+
+Bắt đầu với #69, #70 và #80. Thử trên cả màn hình ngang và dọc. #81 cần chọn nhiều ở G1. #75 mở rộng khi có trục G5.
+
+### Di chuyển và biến đổi
+
+- [ ] **#69** 🔴 **Tay nắm di chuyển XYZ (Gizmo)** — Kéo từng mũi tên, chỉ tọa độ theo trục đó thay đổi.
+- [ ] **#70** 🔴 **Vòng xoay trực tiếp trên vật thể** — Kéo vòng xoay và chốt góc 45° quanh trục chọn.
+- [ ] **#71** 🔴 **Kéo mũi tên thay đổi kích thước** — Kéo đổi chiều dài, khóa được giá trị bằng bàn phím số.
+- [ ] **#72** 🔴 **Thay đổi tâm xoay trực tiếp** — Bắt tâm vào một đỉnh, xoay và kiểm tra đỉnh đứng yên.
+- [ ] **#73** 🔴 **Căn chỉnh hai vật thể (Align)** — Ghép hai mặt phẳng hoặc hai trục trụ và đảo hướng được.
+- [ ] **#74** 🔴 **Di chuyển từ điểm đến điểm (Translate)** — Điểm nguồn trùng điểm đích sau khi dịch.
+- [ ] **#75** 🔴 **Xoay quanh cạnh hoặc trục tùy chọn** — Xoay quanh một cạnh nghiêng, các điểm trên trục giữ nguyên.
+- [ ] **#76** 🔴 **Đổi tỷ lệ riêng từng trục** — Nhân đôi X, giữ Y và Z, kiểm tra kích thước sau khi lưu.
+- [ ] **#77** 🟠 **Đối xứng qua mặt vật thể bất kỳ** — Chọn trực tiếp mặt phẳng nghiêng của khối làm mặt gương.
+- [ ] **#78** 🔵 **Sao chép theo nhiều phương** — Tạo dãy 2 × 3 với hai bước độc lập, đủ sáu vị trí kể cả gốc.
+- [ ] **#79** 🔵 **Sao chép vòng tròn theo góc tùy chỉnh** — Tạo dãy 180° và 360°, không trùng bản đầu khi đủ vòng.
+- [ ] **#80** 🔴 **Xem trước biến đổi trước khi xác nhận** — Hủy trả nguyên trạng, xác nhận chỉ thêm một bước.
+- [ ] **#81** 🔴 **Chọn và biến đổi nhiều vật thể** — Dịch cả nhóm một lần, giữ nguyên khoảng cách tương đối.
+
+### Kéo mặt
+
+- [ ] **#42** 🔴 **Kéo mặt khối để đùn** — Kéo theo pháp tuyến, xem trước và nhập chính xác độ dài trước khi áp dụng.
+
+### Cảm ứng, bút và giao diện
+
+- [ ] **#169** 🔴 **Tối ưu Xiaomi Smart Pen** — Thử chọn cạnh nhỏ, kéo điểm và viết bằng bút thật trên Xiaomi Pad 6.
+- [ ] **#170** 🔴 **Chống chạm lòng bàn tay** — Tì tay khi vẽ bằng bút, không phát sinh nét hoặc xoay ngoài ý muốn.
+- [ ] **#171** 🔴 **Phân biệt thao tác bút và ngón tay** — Cùng một vị trí, nhận diện đúng loại đầu vào và thực hiện đúng lệnh.
+- [ ] **#172** 🔴 **Dùng bút vẽ và ngón tay xoay mô hình** — Đổi qua lại không làm mất nét hoặc thêm đỉnh ngoài ý muốn.
+- [ ] **#173** 🔴 **Chạm hai lần chọn cả vật thể** — Chạm hai lần lên mặt, chọn toàn khối thay vì một mặt.
+- [ ] **#174** 🔴 **Nhấn giữ mở trình đơn ngữ cảnh** — Hiện lệnh theo đối tượng, hủy không thay đổi hình.
+- [ ] **#175** 🟠 **Thanh công cụ thích ứng theo lựa chọn** — Chọn điểm, cạnh, mặt, khối và nhóm, chỉ bật lệnh áp dụng được.
+- [ ] **#176** 🔴 **Chuyển thanh công cụ sang phải cho người thuận tay trái** — Đổi bên, mở lại và xoay tablet vẫn giữ bố cục.
+- [ ] **#177** 🟠 **Giao diện sáng và tối** — Chuyển chủ đề ngay trong CAD, kiểm tra độ tương phản chữ, lưới và vùng chọn.
+- [ ] **#178** 🔴 **Phím tắt bàn phím ngoài** — Kiểm tra hoàn tác, làm lại, xóa và hủy, không chiếm phím khi nhập chữ.
+- [ ] **#179** 🔴 **Lưu góc nhìn tùy chỉnh** — Lưu và gọi lại đúng vị trí, hướng, độ phóng đại và phép chiếu.
+- [ ] **#180** 🔴 **Phóng vừa vật thể được chọn** — Căn khung theo riêng vật chọn dù có khối khác ở xa.
+- [ ] **#181** 🟠 **Kéo xoay khối định hướng** — Kéo trên khối để xoay liên tục, chạm mặt vẫn chuyển góc chuẩn.
+- [ ] **#182** 🔴 **Hiển thị kích thước cạnh vật thể** — Nhãn bám đúng đối tượng khi đổi góc nhìn, không che tay nắm.
+- [ ] **#183** 🔴 **Ẩn toàn bộ giao diện khi xem sản phẩm** — Ẩn các thanh công cụ, phục hồi được bằng thao tác rõ ràng.
+
+<a id="g4"></a>
+
+## G4 · Lịch sử và tham số
+
+Dùng dự án mẫu từ G1, phác thảo từ G2. Chỉ bật tính lại từng phần sau khi đối chiếu hình học với dựng từ đầu và thử mất tham chiếu.
+
+### Chỉnh sửa và tính lại
+
+- [ ] **#92** 🟠 **Chỉnh thông số mọi bước lịch sử** — Mở và sửa từng loại bước có tham số, hủy không đổi kết quả.
+- [ ] **#93** 🟠 **Sửa kích thước khối đã tạo** — Đổi chiều rộng hộp và đường kính trụ đã lưu mà không dựng lại bằng tay.
+- [ ] **#94** 🔴 **Sửa phác thảo gốc và cập nhật khối 3D** — Đổi đường kính phác thảo từ 10 thành 15 mm, khối đùn đổi theo.
+- [ ] **#95** 🟠 **Tự cập nhật bước phụ thuộc** — Sửa bước đầu, kiểm tra đùn, cắt và bo phía sau vẫn đúng.
+- [ ] **#96** 🔵 **Tạm vô hiệu hóa bước (Suppress)** — Tắt và bật lại một bước, khôi phục đúng kết quả ban đầu.
+- [ ] **#97** 🟠 **Chèn điểm dừng lịch sử (Breakpoint)** — Đặt, dịch và bỏ điểm dừng mà không mất bước phía sau.
+- [ ] **#98** 🔴 **Sắp xếp lại bước lịch sử** — Cho đổi thứ tự hai bước độc lập, chặn đảo quan hệ phụ thuộc.
+- [ ] **#99** 🔴 **Sao chép bước lịch sử** — Bản sao có mã riêng, sửa nó không thay đổi bước gốc.
+- [ ] **#100** 🔴 **Đổi tên bước lịch sử** — Tên tiếng Việt còn nguyên sau khi mở lại.
+- [ ] **#101** 🔴 **Lọc lịch sử theo vật thể** — Chọn một khối và chỉ hiển thị các bước liên quan.
+- [ ] **#102** 🔴 **Hợp nhất lịch sử thiết kế** — Giữ hình học và thông báo tác động trước khi gộp.
+- [ ] **#103** 🔵 **Biến tham số dùng chung** — Tạo biến, dùng ở hai kích thước và đổi giá trị một lần.
+- [ ] **#104** 🟠 **Liên kết kích thước bằng công thức** — Lưu biểu thức theo biến, tự tính lại và từ chối vòng phụ thuộc.
+- [ ] **#105** 🟠 **Cảnh báo và sửa lỗi mất tham chiếu** — Chỉ rõ bước lỗi, cho chọn lại mặt hoặc cạnh, không âm thầm đổi đích.
+- [ ] **#106** 🟠 **Chỉ tính lại các bước bị ảnh hưởng** — So sánh với dựng từ đầu, sửa dịch 10 thành 20 mm phải ra 20 mm, không ra 30 mm.
+
+<a id="g5"></a>
+
+## G5 · Dựng hình nâng cao
+
+Làm mặt phẳng và trục trước. Kiểm tra thể tích, độ kín, hoàn tác, lưu và mở lại với mỗi lệnh mới. Hoàn tất các mục phụ thuộc G5 của G1–G3.
+
+### Mặt phẳng, trục và hình học dựng phụ
+
+- [ ] **#82** 🔴 **Mặt phẳng cách một mặt có sẵn** — Chọn mặt gốc, nhập độ lệch âm hoặc dương, đo lại.
+- [ ] **#83** 🔴 **Mặt phẳng qua ba điểm** — Chứa cả ba điểm và từ chối ba điểm thẳng hàng.
+- [ ] **#84** 🔴 **Mặt phẳng giữa hai mặt** — Với hai mặt song song, kiểm tra khoảng cách hai bên bằng nhau.
+- [ ] **#85** 🔴 **Mặt phẳng nghiêng theo góc** — Chọn bản lề, nhập góc và đo góc nhị diện.
+- [ ] **#86** 🔴 **Mặt phẳng tiếp tuyến** — Dựng tiếp tuyến với mặt trụ qua vị trí đã chọn.
+- [ ] **#87** 🔴 **Mặt phẳng vuông góc đường cong** — Pháp tuyến trùng hướng tiếp tuyến đường cong tại điểm chọn.
+- [ ] **#88** 🔴 **Trục qua hai điểm** — Trục đi qua hai điểm và từ chối điểm trùng.
+- [ ] **#89** 🔴 **Trục tâm hình trụ** — Chọn mặt trụ, dựng đúng đường tâm kể cả khi trụ nghiêng.
+- [ ] **#90** 🔴 **Trục giao hai mặt phẳng** — Dựng giao tuyến và báo khi hai mặt song song.
+- [ ] **#91** 🔴 **Quản lý và ẩn hiện hình học dựng phụ** — Ẩn từng trục hoặc mặt phẳng, các bước phụ thuộc vẫn hoạt động.
+
+### Chỉnh sửa và tạo khối
+
+- [ ] **#43** 🔴 **Đùn đến một mặt khác** — Mặt cuối trùng mặt đích, cập nhật khi đích dịch chuyển.
+- [ ] **#44** 🔴 **Đùn xuyên toàn bộ vật thể** — Tăng độ dày khối đích, lỗ vẫn xuyên hết.
+- [ ] **#45** 🔴 **Đùn có góc nghiêng** — Đổi dấu góc, kiểm tra tiết diện đầu và cuối.
+- [ ] **#46** 🔵 **Đùn hai phía với khoảng cách khác nhau** — Đùn 10 mm và 4 mm về hai phía, đo tổng 14 mm.
+- [ ] **#47** 🔴 **Quay tạo hình xoắn ốc** — Đặt bước và số vòng, đo đúng chiều cao và chiều xoắn.
+- [ ] **#48** 🟠 **Quét theo đường cong bất kỳ (Sweep)** — Quét qua cung và spline, kiểm tra khối kín không bị xoắn ngoài ý muốn.
+- [ ] **#49** 🔴 **Quét theo cạnh vật thể 3D** — Chọn chuỗi cạnh nối tiếp làm đường dẫn, báo khi chuỗi bị đứt.
+- [ ] **#50** 🟠 **Nối mặt cắt theo đường dẫn phụ (Loft)** — Chọn đường cắt qua các tiết diện và kiểm tra biên kết quả bám đường.
+- [ ] **#51** 🔴 **Nối mặt cắt theo đường tâm** — Dẫn các tiết diện theo một đường tâm cong.
+- [ ] **#52** 🔴 **Nối mặt cắt trên các mặt phẳng không song song** — Nối hai tiết diện nghiêng thành khối hợp lệ.
+- [ ] **#53** 🟠 **Bo nhiều cạnh cùng lúc** — Bo ít nhất hai cạnh trong một bước, hoàn tác cùng lúc.
+- [ ] **#54** 🔴 **Bo cạnh với bán kính thay đổi** — Gán hai bán kính đầu và cuối, kiểm tra mặt chuyển tiếp.
+- [ ] **#55** 🔴 **Bo cạnh liên tục theo tiếp tuyến** — Tự chọn chuỗi tiếp tuyến và dừng tại góc gãy.
+- [ ] **#56** 🔵 **Vát cạnh với hai khoảng cách khác nhau** — Nhập 2 và 3 mm, đổi phía và đo lại.
+- [ ] **#57** 🟠 **Khoét vỏ với nhiều mặt mở** — Bỏ hai mặt đối diện, kiểm tra thành còn lại đúng độ dày.
+- [ ] **#58** 🔵 **Khoét vỏ hướng ra ngoài** — Giữ kích thước trong và tăng kích thước ngoài đúng độ dày.
+- [ ] **#59** 🔵 **Tạo độ dốc (Draft)** — Chọn mặt, hướng và mặt trung hòa, xác nhận góc sau khi dựng.
+- [ ] **#60** 🔴 **Thay thế mặt (Replace Face)** — Kéo dài hoặc cắt gọn mặt đến mặt đích và giữ khối kín.
+- [ ] **#61** 🔴 **Xóa mặt và phục hồi hình học** — Xóa mặt lỗ đơn giản, tự vá kín và kiểm tra thể tích.
+- [ ] **#62** 🔴 **Chia mặt (Split Face)** — Chiếu đường chia, chọn riêng được hai vùng trên cùng một khối.
+- [ ] **#63** 🔴 **Chia khối bằng mặt cong** — Dùng mặt cong chia khối, tổng thể tích hai phần bằng ban đầu.
+- [ ] **#64** 🟠 **Hợp, trừ, giao nhiều khối cùng lúc** — Cho phép chọn nhiều khối công cụ và kiểm tra kết quả từng phép.
+- [ ] **#65** 🔵 **Giữ vật thể gốc sau phép Boolean** — Bật và tắt tùy chọn, đối chiếu số khối và lịch sử.
+- [ ] **#66** 🔴 **Tạo chữ và đùn chữ 3D** — Dựng chữ có dấu tiếng Việt và giữ lỗ bên trong ký tự.
+- [ ] **#67** 🔴 **Tạo lỗ theo thông số** — Chọn vị trí, đường kính, chiều sâu hoặc xuyên hết và sửa lại được.
+- [ ] **#68** 🔴 **Tạo ren và đường xoắn tham số** — Đổi bước, chiều xoắn và chiều dài rồi kiểm tra số vòng.
+
+<a id="g6"></a>
+
+## G6 · Đo và bản vẽ kỹ thuật
+
+Bắt đầu với chọn hai đối tượng và đơn vị. Đo lại trên bản vẽ sau chỉnh sửa mô hình. Kiểm tra tệp xuất bằng trình đọc độc lập.
+
+### Đo lường và kiểm tra
+
+- [ ] **#107** 🔵 **Đo khoảng cách giữa hai điểm** — Đo tam giác vuông có cạnh 3 và 4 mm, kết quả 5 mm.
+- [ ] **#108** 🔵 **Đo khoảng cách giữa hai mặt** — Chọn hai mặt song song, đo đúng khoảng cách vuông góc.
+- [ ] **#109** 🔵 **Đo khoảng cách nhỏ nhất giữa hai khối** — Đo khe hở chuẩn, trả 0 khi hai khối chạm.
+- [ ] **#110** 🔴 **Đo khoảng cách tâm đến tâm** — Chọn hai lỗ tròn và kiểm tra khoảng cách giữa hai tâm.
+- [ ] **#111** 🔵 **Đo góc giữa hai cạnh** — Chọn hai cạnh vuông góc và kiểm tra 90°.
+- [ ] **#112** 🔵 **Đo góc giữa hai mặt** — Chọn mặt nghiêng và mặt chuẩn, đối chiếu góc thiết kế.
+- [ ] **#113** 🔵 **Đo trực tiếp bán kính và đường kính** — Chọn đường tròn R5, hiển thị R5 và Ø10 mm.
+- [ ] **#114** 🔴 **Ghim kích thước trong không gian 3D** — Xoay và thu phóng, nhãn vẫn bám đúng đối tượng.
+- [ ] **#115** 🟠 **Kích thước XYZ theo lựa chọn** — Đổi đối tượng hoặc chọn nhóm, hộp bao và ba số đo cập nhật.
+- [ ] **#116** 🔵 **Đổi đơn vị mm, cm, m, inch, feet** — Đổi 25,4 mm thành 1 inch và ngược lại, không đổi hình học.
+- [ ] **#117** 🔴 **Đo nhiều đối tượng cùng lúc** — Chọn hai khối, xem từng số đo và tổng thể tích.
+- [ ] **#118** 🟠 **Tô kín phần vật liệu của mặt cắt** — Mặt cắt qua ống chỉ tô vành vật liệu, không tô lòng rỗng.
+
+### Bản vẽ 2D
+
+- [ ] **#135** 🔴 **Ghi kích thước chiều dài** — Đặt kích thước giữa hai điểm và giữ đúng giá trị khi đổi tỷ lệ giấy.
+- [ ] **#136** 🔴 **Ghi kích thước góc** — Chọn hai cạnh, đặt cung kích thước và xuất đúng góc.
+- [ ] **#137** 🔴 **Ghi đường kính và bán kính** — Đặt nhãn Ø và R cho hình tròn và cung.
+- [ ] **#138** 🔴 **Ghi dung sai kích thước** — Thể hiện đúng giới hạn trên, dưới và dấu ± khi xuất.
+- [ ] **#139** 🔴 **Ký hiệu độ nhám bề mặt** — Đặt ký hiệu và trị số trên cạnh, kiểm tra trên PDF.
+- [ ] **#140** 🔴 **Đường tâm và dấu tâm** — Đặt dấu tâm lỗ tròn và đường tâm trục theo hình chiếu.
+- [ ] **#141** 🔴 **Hình cắt kỹ thuật có gạch vật liệu** — Đặt đường cắt, gạch đúng phần đặc và chừa lỗ trống.
+- [ ] **#142** 🔴 **Hình trích phóng to chi tiết** — Khoanh vùng, chọn tỷ lệ riêng và nối đúng ký hiệu tham chiếu.
+- [ ] **#143** 🔴 **Hình chiếu trục đo 3D** — Thêm hình trục đo vào trang và xuất được cùng các hình khác.
+- [ ] **#144** 🔴 **Di chuyển tự do hình chiếu** — Kéo hình trên trang, giữ vị trí sau khi mở lại.
+- [ ] **#145** 🔴 **Ghi chú và đường dẫn chú thích** — Gõ tiếng Việt có dấu, mũi tên giữ đúng điểm neo khi di chuyển.
+- [ ] **#146** 🔵 **Tùy chỉnh khung tên bản vẽ** — Sửa tên dự án, người vẽ, vật liệu, phiên bản và kiểm tra bản xuất.
+- [ ] **#147** 🔵 **Khổ giấy A2 và A1** — Chọn từng khổ và kiểm tra kích thước trang PDF theo mm.
+- [ ] **#148** 🟠 **Tùy chỉnh tỷ lệ bản vẽ** — Đặt 1:2 hoặc 2:1, kiểm tra chiều dài trên giấy và số đo thực.
+- [ ] **#149** 🔵 **Chuyển phép chiếu góc thứ nhất và thứ ba** — Chuyển quy ước, các hình bằng và cạnh đổi vị trí tương ứng.
+- [ ] **#150** 🔴 **Quản lý nhiều trang bản vẽ** — Thêm, đổi thứ tự và xuất đủ trang theo đúng thứ tự.
+- [ ] **#151** 🔴 **Tự cập nhật bản vẽ khi mô hình thay đổi** — Đổi kích thước khối, hình chiếu và số đo liên kết cập nhật.
+- [ ] **#152** 🔴 **Xuất bản vẽ DWG** — Mở tệp bằng trình đọc độc lập, kiểm tra lớp và tỷ lệ.
+- [ ] **#153** 🟠 **DXF giữ cung tròn và đường cong** — Kiểm tra thực thể CIRCLE, ARC hoặc SPLINE khi phù hợp thay cho chuỗi đoạn thẳng.
+
+<a id="g7"></a>
+
+## G7 · Vật liệu, kết xuất và định dạng
+
+Đo chi phí bộ nhớ khi bật từng hiệu ứng. Tách hiển thị vật liệu khỏi dữ liệu hình học. Định dạng bổ sung nằm ở phần ngoài danh sách.
+
+### Trình bày sản phẩm
+
+- [ ] **#154** 🔵 **Thư viện vật liệu** — Chọn vật liệu từ danh mục và lưu lựa chọn với dự án.
+- [ ] **#155** 🔵 **Nhôm, thép, đồng, inox** — Thử cả bốn mẫu, xác nhận bề mặt hiển thị khác nhau dưới cùng ánh sáng.
+- [ ] **#156** 🔵 **Gỗ, nhựa, kính, cao su** — Áp từng mẫu, kiểm tra màu, vân và độ trong theo loại.
+- [ ] **#157** 🔴 **Kéo thả vật liệu lên vật thể** — Thả trúng khối để gán, thả ra ngoài không đổi vật liệu.
+- [ ] **#158** 🔴 **Gán vật liệu riêng cho từng mặt** — Gán hai vật liệu khác nhau trên cùng khối và mở lại.
+- [ ] **#159** 🔵 **Đổi màu vật thể** — Chọn màu riêng, bỏ chọn và kiểm tra màu vẫn giữ.
+- [ ] **#160** 🔴 **Điều chỉnh độ bóng và phản xạ** — Thay thông số, kiểm tra phản sáng dưới ánh sáng cố định.
+- [ ] **#161** 🔴 **Điều chỉnh độ trong suốt** — Nhìn thấy vật phía sau và trả lại trạng thái đục được.
+- [ ] **#162** 🔴 **Hướng và tỷ lệ vân vật liệu** — Xoay vân 90° và đổi tỷ lệ độc lập với kích thước khối.
+- [ ] **#163** 🔴 **Ánh sáng môi trường HDRI** — Đổi và xoay môi trường, phản chiếu thay đổi tương ứng.
+- [ ] **#164** 🔴 **Bóng đổ thời gian thực** — Xoay nguồn sáng, bóng cập nhật và tắt được trên máy yếu.
+- [ ] **#165** 🔴 **Kết xuất chân thực** — Tạo ảnh mẫu có vật liệu, ánh sáng và bóng, đối chiếu ảnh chuẩn đã duyệt.
+- [ ] **#166** 🔴 **Nền và môi trường sản phẩm** — Đổi nền và lưu thiết lập theo dự án.
+- [ ] **#167** 🔴 **Chụp ảnh sản phẩm độ phân giải cao** — Xuất đúng kích thước điểm ảnh đã chọn, không lẫn thanh công cụ.
+- [ ] **#168** 🔴 **Xem mô hình trong thực tế tăng cường (AR)** — Đặt mô hình đúng tỷ lệ trên máy hỗ trợ, báo rõ khi máy không hỗ trợ.
+
+<a id="g8"></a>
+
+## G8 · Đồng bộ, cộng tác và kiểm thử phát hành
+
+Kiểm tra khôi phục ngoại tuyến và xung đột phiên bản trước khi đồng bộ. Dùng các đầu việc ngoài danh sách bên dưới, không cấp lại mã 1–183.
+
+### Ngoài 183 mục
+
+Giữ riêng các nhóm sau để tránh tăng mẫu số hoặc đếm trùng. Các việc đã có mã dùng lại đúng mã gốc.
+
+| Nhóm | Việc cần lập kế hoạch riêng |
+|---|---|
+| Định dạng, G7 | Nhập DXF, DWG, ảnh nền có hiệu chuẩn, PDF, SVG. Đánh giá IGES, X_T, X_B, SLDPRT, SLDASM, OBJ, 3MF, GLB, glTF và USDZ theo từng chiều nhập/xuất, giấy phép và chi phí SDK. Xuất riêng từng khối và tùy chỉnh chất lượng STL. |
+| Dung lượng, xuyên suốt | Đo trước khi nâng các giới hạn hiện tại gồm 512 KB mỗi tệp nhập, 32 MB xuất CAD, 256 bước, 128 khối và 300.000 tam giác hiển thị. Kiểm tra khi thiếu bộ nhớ và phục hồi sau lỗi. |
+| Đồng bộ và cộng tác, G8 | Đồng bộ nhiều thiết bị, sao lưu Google Drive, phiên bản, liên kết chia sẻ, xem trên trình duyệt, bình luận, không gian nhóm và quyền truy cập. Kiểm tra thu hồi quyền và xung đột ngoại tuyến. |
+| Hiệu năng, xuyên suốt | Đo thời gian mở, RAM của ứng dụng và WebView, dựng lại lịch sử, tải mô hình lớn, chất lượng hiển thị thích ứng, chuyển nền, khôi phục và thử liên tục nhiều giờ. |
+
+## Kiểm tra trước khi đánh dấu hoàn thành
+
+Chạy từ thư mục gốc bằng PowerShell. Nếu một lệnh thất bại, sửa và chạy lại trước khi commit.
+
+```powershell
+git status --short
+node scripts/kiem-tra-lo-trinh.mjs
+npm.cmd run build:viewport
+npm.cmd run typecheck
+npm.cmd test
+```
+
+Khi thay đổi ứng dụng, đóng gói bằng `npm.cmd run android:build` và kiểm tra chức năng trên Android. Ghi riêng kết quả máy ảo 4 GB, tablet thật 4 GB và Xiaomi Pad 6 RAM 8 GB. Không dùng số đo trên máy ảo để kết luận cho máy thật. Không sửa trực tiếp các tệp sinh tự động `src/viewportHtml.ts` và `src/kernel/workerSource.ts`.
+
+<a id="ban-giao"></a>
+
+## Nhật ký bàn giao
+
+| Ngày | Mã việc | Kết quả và bằng chứng | Phần còn lại hoặc bước kế tiếp |
+|---|---|---|---|
+| 13/12/2026 | Khởi tạo | Đã phân 183 mục theo 8 giai đoạn, giữ mã gốc. Mốc ứng dụng `4ba92ca`. | Bắt đầu #124 và #125. Chưa có kết quả trên hai tablet thật. |
+| 14/12/2026 | #124, #125 | Chờ thực hiện. Ghi người xử lý, mã commit, ca thử, thiết bị và đường dẫn bằng chứng tại đây. | Ghi rõ mục còn lỗi hoặc chuyển sang #119 và #122. |
