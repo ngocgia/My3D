@@ -1,11 +1,11 @@
 import React, {useRef, useState} from 'react';
 import {Pressable, Text, View, type GestureResponderEvent} from 'react-native';
 import {createEmptySketch, snapSketchPoint} from './cad/sketch';
-import {outlinePoints, type Point} from './profiles';
-import {isClosed, nearestHandle, strokeVertices, type SketchDraft, type StrokeKind} from './sketchDoc';
+import {type Point} from './profiles';
+import {isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
 type Props = {
-  points: Point[]; add: (point: Point) => void; kind: StrokeKind; path: boolean;
+  points: Point[]; add: (point: Point) => void; kind: StrokeKind; params?: StrokeParams; path: boolean;
   draft: SketchDraft; selected: string | null; onSelect: (id: string | null) => void;
   onMove: (id: string, index: number, point: Point) => void;
 };
@@ -13,6 +13,9 @@ const hints: Record<StrokeKind, string> = {
   line: 'Chạm hai điểm để tạo đoạn thẳng', polyline: 'Chạm các điểm • Lưu nét để kết thúc mà không khép kín',
   polygon: 'Chạm để thêm đỉnh • Nét cam khép kín hình', rectangle: 'Chạm hai góc đối diện',
   circle: 'Chạm tâm và một điểm trên đường tròn', ellipse: 'Chạm tâm và góc khung bao',
+  arc3: 'Chạm điểm đầu, một điểm trên cung và điểm cuối', arcCenter: 'Chạm tâm rồi điểm đầu cung • Góc quét nhập ở bảng',
+  rectCenter: 'Chạm tâm rồi một góc', rect3: 'Chạm hai điểm của một cạnh, điểm thứ ba định chiều cao',
+  regular: 'Chạm tâm rồi một đỉnh • Số cạnh nhập ở bảng', slot: 'Chạm hai tâm cung • Bề rộng nhập ở bảng',
 };
 // Một đoạn thẳng vẽ bằng View xoay, dùng cho cả nét đang vẽ và nét đã lưu.
 function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox: number; oy: number; unit: number; color: string; width?: number}) {
@@ -20,9 +23,9 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({points, add, kind, path, draft, selected, onSelect, onMove}: Props) {
-  const closedKind = kind !== 'line' && kind !== 'polyline';
-  const vertices = path || !closedKind ? points : outlinePoints({kind, points});
+export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove}: Props) {
+  const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
+  const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
   const [step, setStep] = useState(5);
   // Điểm đang kéo được xem trước tại chỗ, chỉ ghi vào bản phác thảo khi nhấc tay.

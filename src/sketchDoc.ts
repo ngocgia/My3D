@@ -2,21 +2,83 @@
 // chữ nhật, tròn, elip. Mỗi nét giữ điểm gốc để sửa từng nét, kéo đỉnh và dựng lại sau khi mở.
 import { makeProfile, outlinePoints, type Outline, type Point, type Shape2D } from './profiles.ts';
 
-export type StrokeKind = 'line' | 'polyline' | Shape2D;
-export type Stroke = { id: string; kind: StrokeKind; points: Point[]; construction?: boolean };
+export type StrokeKind = 'line' | 'polyline' | Shape2D | 'arc3' | 'arcCenter' | 'rectCenter' | 'rect3' | 'regular' | 'slot';
+// params: sweepDeg cho cung theo tâm (dương ngược chiều kim đồng hồ), sides cho đa giác đều, width cho rãnh.
+export type StrokeParams = { sweepDeg?: number; sides?: number; width?: number };
+export type Stroke = { id: string; kind: StrokeKind; points: Point[]; construction?: boolean; params?: StrokeParams };
 export type SketchDraft = { version: 1; strokes: Stroke[] };
-export const STROKE_LABELS: Record<StrokeKind, string> = { line: 'Đoạn thẳng', polyline: 'Đường gấp khúc', polygon: 'Đa giác', rectangle: 'Chữ nhật', circle: 'Tròn', ellipse: 'Elip' };
+export const STROKE_LABELS: Record<StrokeKind, string> = { line: 'Đoạn thẳng', polyline: 'Đường gấp khúc', polygon: 'Đa giác', rectangle: 'Chữ nhật', circle: 'Tròn', ellipse: 'Elip',
+  arc3: 'Cung ba điểm', arcCenter: 'Cung theo tâm', rectCenter: 'Chữ nhật từ tâm', rect3: 'Chữ nhật ba điểm', regular: 'Đa giác đều', slot: 'Rãnh' };
+const ARC_SEGMENTS = 48;
+const OPEN_KINDS: StrokeKind[] = ['line', 'polyline', 'arc3', 'arcCenter'];
+
+// Cung qua ba điểm: tâm là giao hai trung trực; báo lỗi khi ba điểm thẳng hàng.
+export function arcThroughPoints(a: Point, b: Point, c: Point): { center: Point; radius: number; startDeg: number; sweepDeg: number } {
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  const scale = Math.max(1, ...[a, b, c].flat().map(Math.abs));
+  if (Math.abs(d) < 1e-9 * scale * scale) throw Error('Ba điểm thẳng hàng, không tạo được cung tròn.');
+  const sq = (p: Point) => p[0] * p[0] + p[1] * p[1];
+  const center: Point = [(sq(a) * (b[1] - c[1]) + sq(b) * (c[1] - a[1]) + sq(c) * (a[1] - b[1])) / d, (sq(a) * (c[0] - b[0]) + sq(b) * (a[0] - c[0]) + sq(c) * (b[0] - a[0])) / d];
+  const ang = (p: Point) => Math.atan2(p[1] - center[1], p[0] - center[0]) * 180 / Math.PI;
+  const norm = (x: number) => ((x % 360) + 360) % 360;
+  const s0 = ang(a), toMid = norm(ang(b) - s0), toEnd = norm(ang(c) - s0);
+  // Đi ngược chiều kim đồng hồ nếu điểm giữa nằm trên đường tới điểm cuối, ngược lại đi theo chiều kim đồng hồ.
+  const sweepDeg = toMid < toEnd ? toEnd : toEnd - 360;
+  return { center, radius: Math.hypot(a[0] - center[0], a[1] - center[1]), startDeg: s0, sweepDeg };
+}
+function arcPoints(center: Point, radius: number, startDeg: number, sweepDeg: number, n = ARC_SEGMENTS): Point[] {
+  const count = Math.max(2, Math.ceil(n * Math.abs(sweepDeg) / 360));
+  return Array.from({ length: count + 1 }, (_, i) => { const t = (startDeg + sweepDeg * i / count) * Math.PI / 180; return [center[0] + radius * Math.cos(t), center[1] + radius * Math.sin(t)] as Point; });
+}
+// Điểm hình học (đỉnh hoặc điểm lấy mẫu) của các loại nét dẫn xuất từ điểm định nghĩa và tham số.
+function derivedVertices(kind: StrokeKind, points: Point[], params: StrokeParams = {}): Point[] {
+  switch (kind) {
+    case 'arc3': { const a = arcThroughPoints(points[0], points[1], points[2]); const out = arcPoints(a.center, a.radius, a.startDeg, a.sweepDeg); out[0] = points[0]; out[out.length - 1] = points[2]; return out; }
+    case 'arcCenter': {
+      const [c, p] = points, r = Math.hypot(p[0] - c[0], p[1] - c[1]), sweep = params.sweepDeg ?? 90;
+      if (r < 1e-9) throw Error('Bán kính phải lớn hơn 0.');
+      if (!Number.isFinite(sweep) || sweep === 0 || Math.abs(sweep) > 360) throw Error('Góc quét phải khác 0 và không quá 360°.');
+      return arcPoints(c, r, Math.atan2(p[1] - c[1], p[0] - c[0]) * 180 / Math.PI, sweep);
+    }
+    case 'rectCenter': { const [[cx, cy], [x, y]] = points, dx = x - cx, dy = y - cy; return [[cx - dx, cy - dy], [cx + dx, cy - dy], [cx + dx, cy + dy], [cx - dx, cy + dy]]; }
+    case 'rect3': {
+      // Hai điểm đầu định hướng cạnh; chiều cao là khoảng cách vuông góc của điểm thứ ba.
+      const [a, b, c] = points, ux = b[0] - a[0], uy = b[1] - a[1], len = Math.hypot(ux, uy);
+      if (len < 1e-9) throw Error('Hai điểm đầu trùng nhau.');
+      const nx = -uy / len, ny = ux / len, h = (c[0] - a[0]) * nx + (c[1] - a[1]) * ny;
+      return [a, b, [b[0] + nx * h, b[1] + ny * h], [a[0] + nx * h, a[1] + ny * h]];
+    }
+    case 'regular': {
+      const [c, p] = points, n = params.sides ?? 6, r = Math.hypot(p[0] - c[0], p[1] - c[1]), a0 = Math.atan2(p[1] - c[1], p[0] - c[0]);
+      if (!Number.isInteger(n) || n < 3 || n > 64) throw Error('Số cạnh phải từ 3 đến 64.');
+      return Array.from({ length: n }, (_, i) => [c[0] + r * Math.cos(a0 + 2 * Math.PI * i / n), c[1] + r * Math.sin(a0 + 2 * Math.PI * i / n)] as Point);
+    }
+    case 'slot': {
+      // Hai tâm cung và bề rộng; hai cung tiếp tuyến với hai cạnh thẳng.
+      const [a, b] = points, w = params.width ?? 10, dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+      if (len < 1e-9) throw Error('Hai tâm rãnh trùng nhau.');
+      if (!Number.isFinite(w) || w <= 0 || w > LIMIT) throw Error('Bề rộng rãnh phải lớn hơn 0.');
+      const t = Math.atan2(dy, dx) * 180 / Math.PI, r = w / 2;
+      return [...arcPoints(b, r, t - 90, 180, 32), ...arcPoints(a, r, t + 90, 180, 32)];
+    }
+    default: return points;
+  }
+}
+export function previewVertices(kind: StrokeKind, points: Point[], params?: StrokeParams): Point[] {
+  if (!isComplete(kind, points)) return points;
+  try { return strokeVertices({ id: 'xem-truoc', kind, points, params }); } catch { return points; }
+}
 export const MAX_STROKES = 128;
 export const MAX_STROKE_POINTS = 256;
 const LIMIT = 100000;
 export const emptyDraft = (): SketchDraft => ({ version: 1, strokes: [] });
 
 // Số điểm tối thiểu để nét hợp lệ; đoạn thẳng có đúng hai điểm.
-export function requiredPoints(kind: StrokeKind): number { return kind === 'polygon' ? 3 : 2; }
+export function requiredPoints(kind: StrokeKind): number { return kind === 'polygon' || kind === 'arc3' || kind === 'rect3' ? 3 : 2; }
+// Số điểm định nghĩa tối đa; nét đa giác và gấp khúc nhận nhiều điểm.
+export function maxPoints(kind: StrokeKind): number { return kind === 'polygon' || kind === 'polyline' ? MAX_STROKE_POINTS : requiredPoints(kind); }
 export function isComplete(kind: StrokeKind, points: Point[]): boolean {
-  if (kind === 'line') return points.length === 2;
-  if (kind === 'rectangle' || kind === 'circle' || kind === 'ellipse') return points.length === 2;
-  return points.length >= requiredPoints(kind);
+  return points.length >= requiredPoints(kind) && points.length <= maxPoints(kind);
 }
 const validPoint = (p: unknown): p is Point => Array.isArray(p) && p.length === 2 && p.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= LIMIT);
 
@@ -25,12 +87,22 @@ export function validateStroke(stroke: Stroke): string | null {
   if (!STROKE_LABELS[stroke.kind]) return 'Loại nét không hợp lệ.';
   if (!Array.isArray(stroke.points) || stroke.points.length > MAX_STROKE_POINTS || !stroke.points.every(validPoint)) return 'Tọa độ nét không hợp lệ.';
   if (!isComplete(stroke.kind, stroke.points)) return 'Nét chưa đủ điểm.';
+  if (stroke.params !== undefined) {
+    const p = stroke.params;
+    if (!p || typeof p !== 'object' || Object.entries(p).some(([k, v]) => !['sweepDeg', 'sides', 'width'].includes(k) || typeof v !== 'number' || !Number.isFinite(v))) return 'Tham số nét không hợp lệ.';
+  }
+  if (['arc3', 'arcCenter', 'rectCenter', 'rect3', 'regular', 'slot'].includes(stroke.kind)) {
+    let pts: Point[];
+    try { pts = derivedVertices(stroke.kind, stroke.points, stroke.params); } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
+    if (isClosed(stroke)) { try { makeProfile({ kind: 'polygon', points: pts }, stroke.id); } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; } }
+    return null;
+  }
   if (stroke.kind === 'line' || stroke.kind === 'polyline' || stroke.kind === 'polygon') {
     const n = stroke.points.length, wrap = stroke.kind === 'polygon' ? n : n - 1;
     for (let i = 0; i < wrap; i++) { const a = stroke.points[i], b = stroke.points[(i + 1) % n]; if (a[0] === b[0] && a[1] === b[1]) return 'Hai điểm liền nhau trùng nhau.'; }
     if (stroke.kind !== 'polygon') return null;
   }
-  try { makeProfile({ kind: stroke.kind, points: stroke.points }, stroke.id); return null; } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
+  try { makeProfile({ kind: stroke.kind as Shape2D, points: stroke.points }, stroke.id); return null; } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
 }
 
 export function sanitizeDraft(value: unknown): SketchDraft {
@@ -42,6 +114,7 @@ export function sanitizeDraft(value: unknown): SketchDraft {
     if (!s || typeof s.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || ids.has(s.id)) continue;
     const stroke: Stroke = { id: s.id, kind: s.kind, points: Array.isArray(s.points) ? s.points.map(p => [p?.[0], p?.[1]] as Point) : [] };
     if (s.construction === true) stroke.construction = true;
+    if (s.params && typeof s.params === 'object') stroke.params = { ...s.params };
     if (validateStroke(stroke)) continue;
     ids.add(s.id); out.strokes.push(stroke);
   }
@@ -53,7 +126,7 @@ export function addStroke(draft: SketchDraft, stroke: Stroke): SketchDraft {
   if (draft.strokes.some(s => s.id === stroke.id)) throw Error('Mã nét bị trùng.');
   const error = validateStroke(stroke);
   if (error) throw Error(error);
-  return { ...draft, strokes: [...draft.strokes, { ...stroke, points: stroke.points.map(p => [p[0], p[1]] as Point) }] };
+  return { ...draft, strokes: [...draft.strokes, { ...stroke, points: stroke.points.map(p => [p[0], p[1]] as Point), ...(stroke.params ? { params: { ...stroke.params } } : {}) }] };
 }
 export const removeStroke = (draft: SketchDraft, id: string): SketchDraft => ({ ...draft, strokes: draft.strokes.filter(s => s.id !== id) });
 function replace(draft: SketchDraft, id: string, change: (s: Stroke) => Stroke): SketchDraft {
@@ -85,15 +158,33 @@ export const setLineLength = (draft: SketchDraft, id: string, length: number) =>
   const [[x, y], [u, v]] = s.points, d = Math.hypot(u - x, v - y);
   return { ...s, points: [[x, y], [x + (u - x) / d * length, y + (v - y) / d * length]] };
 });
-export const isClosed = (stroke: Stroke) => stroke.kind !== 'line' && stroke.kind !== 'polyline';
-export const strokeVertices = (stroke: Stroke): Point[] => isClosed(stroke) ? outlinePoints({ kind: stroke.kind as Shape2D, points: stroke.points }) : stroke.points;
+export const isClosed = (stroke: Stroke) => !OPEN_KINDS.includes(stroke.kind);
+const BASIC: StrokeKind[] = ['polygon', 'rectangle', 'circle', 'ellipse'];
+export const strokeVertices = (stroke: Stroke): Point[] => BASIC.includes(stroke.kind) ? outlinePoints({ kind: stroke.kind as Shape2D, points: stroke.points }) : derivedVertices(stroke.kind, stroke.points, stroke.params);
 // Nét kín không phải dựng phụ dùng làm biên dạng đùn; nét mở dùng làm đường dẫn quét.
+// Chữ nhật từ tâm giữ dạng chữ nhật chính xác; rãnh dùng đa giác lấy mẫu cung tròn.
 export function profileOf(stroke: Stroke): Outline | null {
-  return isClosed(stroke) && !stroke.construction ? { kind: stroke.kind as Shape2D, points: stroke.points } : null;
+  if (!isClosed(stroke) || stroke.construction) return null;
+  if (BASIC.includes(stroke.kind)) return { kind: stroke.kind as Shape2D, points: stroke.points };
+  if (stroke.kind === 'rectCenter') { const v = strokeVertices(stroke); return { kind: 'rectangle', points: [v[0], v[2]] }; }
+  return { kind: 'polygon', points: strokeVertices(stroke) };
 }
 export function pathOf(stroke: Stroke): Point[] | null {
-  return !isClosed(stroke) && !stroke.construction ? stroke.points : null;
+  return !isClosed(stroke) && !stroke.construction ? strokeVertices(stroke) : null;
 }
+const setParams = (draft: SketchDraft, id: string, kind: StrokeKind, change: StrokeParams) => replace(draft, id, s => {
+  if (s.kind !== kind) throw Error('Tham số không áp dụng cho loại nét này.');
+  return { ...s, params: { ...s.params, ...change } };
+});
+export const setRegularSides = (draft: SketchDraft, id: string, sides: number) => setParams(draft, id, 'regular', { sides });
+export const setArcSweep = (draft: SketchDraft, id: string, sweepDeg: number) => setParams(draft, id, 'arcCenter', { sweepDeg });
+// Đổi bề rộng và chiều dài tâm đến tâm của rãnh, giữ tâm thứ nhất và hướng.
+export const setSlot = (draft: SketchDraft, id: string, width: number, length: number) => replace(draft, id, s => {
+  if (s.kind !== 'slot') throw Error('Chỉ áp dụng cho rãnh.');
+  if (!Number.isFinite(length) || length <= 0 || length > LIMIT) throw Error('Chiều dài rãnh phải lớn hơn 0.');
+  const [[x, y], [u, v]] = s.points, d = Math.hypot(u - x, v - y);
+  return { ...s, points: [[x, y], [x + (u - x) / d * length, y + (v - y) / d * length]], params: { ...s.params, width } };
+});
 // Tìm điểm điều khiển gần vị trí chạm nhất trong bán kính cho trước (đơn vị mm).
 export function nearestHandle(draft: SketchDraft, at: Point, radius: number, only?: string): { id: string; index: number } | null {
   let best: { id: string; index: number } | null = null, distance = radius;
