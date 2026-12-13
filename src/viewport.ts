@@ -125,6 +125,15 @@ try {
         requestRender();
       }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
+      // Chụp ảnh thu nhỏ của dự án: vẽ ngay rồi đọc lại trong cùng lượt, không cần giữ bộ đệm vẽ.
+      if(msg.type==='thumbnail'&&!lost){
+        if(frame!==null){cancelAnimationFrame(frame);frame=null}
+        render();
+        const source=renderer.domElement,w=320,h=Math.max(1,Math.round(w*source.height/Math.max(1,source.width)));
+        const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+        const context=canvas.getContext('2d');
+        if(context){context.drawImage(source,0,0,w,h);send({type:'thumbnail',token:msg.token,data:canvas.toDataURL('image/jpeg',.72)})}
+      }
       if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
       if (msg.type === 'view') {

@@ -123,3 +123,41 @@ test('Tạo nhiều phiên bản tự động, khôi phục bản trước mà v
   assert.equal((await lib.listVersions(p.id)).length, 10, 'Giới hạn 10 phiên bản');
   assert.equal([...storage.map.keys()].filter(k => k.includes('.v.')).length, 10);
 });
+
+test('Ảnh thu nhỏ gắn đúng dự án, cập nhật, đi theo bản sao và bị xóa cùng dự án', async () => {
+  const storage = memory();
+  const lib = new ProjectLibrary(storage, now);
+  const a = await lib.create('A'), b = await lib.create('B');
+  const jpeg = n => 'data:image/jpeg;base64,' + Buffer.from('anh-' + n).toString('base64');
+  await lib.saveThumbnail(a.id, jpeg(1));
+  await lib.saveThumbnail(b.id, jpeg(2));
+  await lib.saveThumbnail(a.id, jpeg(3));
+  assert.deepEqual(await lib.thumbnails([a.id, b.id]), { [a.id]: jpeg(3), [b.id]: jpeg(2) });
+  await assert.rejects(lib.saveThumbnail(a.id, 'javascript:alert(1)'));
+  await assert.rejects(lib.saveThumbnail(a.id, 'data:image/jpeg;base64,' + 'A'.repeat(100 * 1024)));
+  const copy = await lib.duplicate(a.id);
+  assert.equal((await lib.thumbnails([copy.id]))[copy.id], jpeg(3));
+  await lib.remove(copy.id);
+  assert.deepEqual(await lib.thumbnails([copy.id]), {});
+});
+
+test('Tạo, đổi tên thư mục và chuyển dự án giữa hai thư mục', async () => {
+  const storage = memory();
+  const lib = new ProjectLibrary(storage, now);
+  const p = await lib.create('Bánh răng');
+  const x = await lib.createFolder('Cơ khí'), y = await lib.createFolder('Đồ gia dụng');
+  await lib.moveToFolder(p.id, x.id);
+  assert.equal((await lib.get(p.id)).folderId, x.id);
+  await lib.moveToFolder(p.id, y.id);
+  await lib.renameFolder(y.id, 'Nội thất');
+  const again = new ProjectLibrary(storage, now);
+  assert.equal((await again.get(p.id)).folderId, y.id);
+  assert.deepEqual((await again.folders()).map(f => f.name), ['Cơ khí', 'Nội thất']);
+  await assert.rejects(again.moveToFolder(p.id, 'khong-co'));
+  await again.deleteFolder(y.id);
+  assert.equal((await again.get(p.id)).folderId, undefined, 'Xóa thư mục không xóa dự án');
+  assert.equal((await again.list()).length, 1);
+  await again.moveToFolder(p.id, x.id);
+  await again.moveToFolder(p.id, null);
+  assert.equal((await again.get(p.id)).folderId, undefined);
+});

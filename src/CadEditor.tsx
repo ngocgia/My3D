@@ -17,7 +17,7 @@ import {BinaryReceiver,encodeBase64,TRANSFER_CHUNK_BYTES} from './kernel/transfe
 import type {Step,Summary,PickInfo} from './kernel/replay';
 import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
-import {ProjectLibrary,type ProjectEntry,type VersionEntry} from './projectLibrary';
+import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
@@ -108,14 +108,16 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          setMode('new');drawPath(false);
          if(tab===1&&op==='loft')setSections([]);
          init(false);
+         let owner=next.switchTo?.id??next.projectId;
          if(next.opened){
            const entry=await library.create(next.opened.name,next.steps);
-           setProjectId(entry.id);rename(entry.name);
+           setProjectId(entry.id);rename(entry.name);owner=entry.id;
          }else{
            if(next.switchTo){setProjectId(next.switchTo.id);rename(next.switchTo.name);await library.setActive(next.switchTo.id)}
            if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps);
          }
          statusTo('Đã lưu bản CAD trên máy');lock(false);
+         if(owner)post({type:'thumbnail',token:owner});
          if(next.opened)finishOpen(next.opened,list);
          break;
        }
@@ -130,6 +132,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            }}]);
          }else error(pending.current?.opened||pending.current?.switchTo?m.message+' Dự án đang mở vẫn được giữ nguyên.':m.message);
          break;
+       case 'thumbnail':if(typeof m.token==='string'&&typeof m.data==='string')library.saveThumbnail(m.token,m.data).catch(()=>{});break;
        case 'drawingReady':setViews(m.views);lock(false);statusTo('Đã lập bản vẽ 2D');break;
        case 'fileStart':transfer.current={bytes:new BinaryReceiver(m.length),ext:m.format};break;
        case 'fileChunk':{
@@ -249,9 +252,15 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [projectId,setProjectId]=useState<string|null>(null);
  const [libraryEntries,setLibrary]=useState<ProjectEntry[]>();
  const [trashEntries,setTrash]=useState<ProjectEntry[]>([]);
- async function showLibrary(){try{setTrash(await library.listTrash());setLibrary(await library.list())}catch{Alert.alert('Không đọc được thư viện dự án')}}
+ const [folders,setFolders]=useState<FolderEntry[]>([]);
+ const [thumbs,setThumbs]=useState<Record<string,string>>({});
+ async function refreshLibrary(){
+   const [list,trash,dirs]=await Promise.all([library.list(),library.listTrash(),library.folders()]);
+   setTrash(trash);setFolders(dirs);setThumbs(await library.thumbnails([...list,...trash].map(p=>p.id)));setLibrary(list);
+ }
+ async function showLibrary(){try{await refreshLibrary()}catch{Alert.alert('Không đọc được thư viện dự án')}}
  async function libraryTask(task:()=>Promise<unknown>){
-   try{await task();setTrash(await library.listTrash());setLibrary(await library.list())}
+   try{await task();await refreshLibrary()}
    catch(e){Alert.alert('My3D',e instanceof Error&&e.message?e.message:'Không thực hiện được thao tác.')}
  }
  async function openProject(id:string){
@@ -517,7 +526,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </>}
  </ScrollView>
  </View>}
- {libraryEntries&&<Modal visible animationType="slide" onRequestClose={()=>setLibrary(undefined)}><ProjectLibraryScreen entries={libraryEntries} trash={trashEntries} activeId={projectId} busy={busy}
+ {libraryEntries&&<Modal visible animationType="slide" onRequestClose={()=>setLibrary(undefined)}><ProjectLibraryScreen entries={libraryEntries} trash={trashEntries} folders={folders} thumbs={thumbs} activeId={projectId} busy={busy}
+   onCreateFolder={name=>void libraryTask(()=>library.createFolder(name))} onRenameFolder={(id,name)=>void libraryTask(()=>library.renameFolder(id,name))}
+   onDeleteFolder={id=>void libraryTask(()=>library.deleteFolder(id))} onMove={(id,folder)=>void libraryTask(()=>library.moveToFolder(id,folder))}
    onOpen={id=>void openProject(id)} onCreate={()=>void newProject()} onImport={()=>void openCadFile()} onClose={()=>setLibrary(undefined)}
    onDuplicate={id=>void libraryTask(()=>library.duplicate(id))} onTrash={id=>void libraryTask(()=>library.trash(id))}
    onRestore={id=>void libraryTask(()=>library.restore(id))} onDeleteForever={id=>void libraryTask(()=>library.remove(id))} onEmptyTrash={()=>void libraryTask(()=>library.emptyTrash())}
