@@ -1,3 +1,4 @@
+import {createViewCube} from './viewCube';
 import {cadView} from './cadView';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -16,7 +17,14 @@ try {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x526080, 3));
   const light = new THREE.DirectionalLight(0xffffff, 3); light.position.set(70, 140, 90); scene.add(light);
   const grid = new THREE.GridHelper(1000, 100, 0x52657a, 0x26374a); scene.add(grid);
-  scene.add(new THREE.AxesHelper(65));
+  const axes=new THREE.AxesHelper(65);scene.add(axes);
+  const cube=createViewCube(camera,fitView);
+  const plane=new THREE.GridHelper(4000,400,0xc1cad4,0xd6dde4);
+  plane.material.transparent=true;plane.material.opacity=.72;
+  plane.visible=false;scene.add(plane);
+  const xLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2000,.02,0),new THREE.Vector3(2000,.02,0)]),new THREE.LineBasicMaterial({color:'#dd7376'}));
+  const yLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,.02,-2000),new THREE.Vector3(0,.02,2000)]),new THREE.LineBasicMaterial({color:'#64aa85'}));
+  plane.add(xLine,yLine);
   const group = new THREE.Group(); scene.add(group);
   const meshes = new Map<string, { mesh: ReturnType<typeof createSolidMesh>; shape: string }>();
   let frame: number | null = null; let lost = false; let radius = 100;
@@ -28,7 +36,8 @@ try {
     const distance = camera.position.distanceTo(controls.target);
     camera.near = Math.max(.01, distance / 10000); camera.far = Math.max(1000, distance + radius * 4 + controls.target.length() + 1000); camera.updateProjectionMatrix();
     grid.scale.setScalar(Math.max(1, 10 ** Math.floor(Math.log10(Math.max(1, distance / 200)))));
-    renderer.render(scene, camera);
+    plane.scale.copy(grid.scale);
+    renderer.render(scene, camera);cube.draw();
     if (moving) requestRender();
   }
   controls.addEventListener('change', requestRender);
@@ -70,21 +79,29 @@ try {
     send({ type: 'select', id: ray.intersectObjects(group.children, false)[0]?.object.userData.id ?? null });
   });
   renderer.domElement.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
+  function fitView(view:string){
+        const bounds = new THREE.Box3().setFromObject(group);
+        const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+        if (!bounds.isEmpty()) controls.target.copy(sphere.center);
+        const angle = Math.min(camera.fov * Math.PI / 360, Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect));
+        const distance = Math.max(bounds.isEmpty()?240:1, Math.max(0, sphere.radius) / Math.sin(angle) * 1.45);
+        const vector = viewDirection(view);
+        camera.position.copy(controls.target).addScaledVector(vector, distance); controls.update(); requestRender();
+  }
   let sequence = -1;
   function receive(event: MessageEvent) {
     try {
       const msg = JSON.parse(event.data);
       if (typeof msg.seq !== 'number' || msg.seq <= sequence) return; sequence = msg.seq;
+      if(msg.type==='studio'){
+        scene.background=new THREE.Color('#f3f5f7');grid.visible=axes.visible=false;plane.visible=true;
+        cube.show();controls.target.set(0,0,0);fitView('iso');
+      }
+      if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
       if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
       if (msg.type === 'view') {
-        const bounds = new THREE.Box3().setFromObject(group);
-        const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-        if (!bounds.isEmpty()) controls.target.copy(sphere.center);
-        const angle = Math.min(camera.fov * Math.PI / 360, Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect));
-        const distance = Math.max(120, Math.max(0, sphere.radius) / Math.sin(angle) * 1.2);
-        const vector = viewDirection(msg.view);
-        camera.position.copy(controls.target).addScaledVector(vector, distance); controls.update(); requestRender();
+        fitView(msg.view);
       }
     } catch { send({ type: 'error', message: 'Không thể xử lý dữ liệu mô hình.' }); }
   }

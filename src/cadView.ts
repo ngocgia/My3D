@@ -21,21 +21,21 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
       g.setAttribute('position',new THREE.BufferAttribute(b.positions,3));
       g.setAttribute('normal',new THREE.BufferAttribute(b.normals,3));
       g.setIndex(new THREE.BufferAttribute(b.indices,1));
-      const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:'#91accb',roughness:.5,metalness:.12,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1}));
+      const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:'#a8b1bc',roughness:.5,metalness:.12,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1}));
       m.userData.id=b.bodyId;
       m.rotation.x=-Math.PI/2;
       const edges=new THREE.BufferGeometry();
       const points:number[]=[];
       for(const {points:p} of b.edges) for(let i=3;i<p.length;i+=3) points.push(p[i-3],p[i-2],p[i-1],p[i],p[i+1],p[i+2]);
       edges.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
-      m.add(new THREE.LineSegments(edges,new THREE.LineBasicMaterial({color:'#1a3245'})));
+      m.add(new THREE.LineSegments(edges,new THREE.LineBasicMaterial({color:'#38485a'})));
       group.add(m);meshes.set(b.bodyId,m);
     }
     draw();
   }
   function highlight(id:string,pick?:PickInfo){
     for(const [key,m] of meshes){
-      m.material.color.set(key===id?'#55cbb4':'#91accb');
+      m.material.color.set(key===id?'#69b4f5':'#a8b1bc');
       while(m.children.length>1){const child=m.children[1];m.remove(child);dispose(child)}
       if(key!==id||!pick||pick.bodyId!==key)continue;
       const b=bodies.find(body=>body.bodyId===key)!;
@@ -45,7 +45,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         g.setAttribute('position',m.geometry.attributes.position);
         g.setIndex(m.geometry.index);
         g.setDrawRange(3*f.startTriangle,3*f.triangleCount);
-        m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#b0ffea',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
+        m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#2388eb',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
       }
       if(edge){
         const g=new LineGeometry().setPositions(edge.points);
@@ -105,4 +105,3 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   }
   return {receive,pick,get active(){return active}};
 }
-

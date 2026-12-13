@@ -121,8 +121,9 @@ function Editor() {
       if (data.type === 'error' && typeof data.message === 'string') setStatus(data.message);
     } catch { setStatus('Không nhận được dữ liệu từ không gian 3D'); }
   }
-  const [cad,setCad]=useState(false);
-  if(cad)return <SafeAreaView style={s.safe}><StatusBar style="light"/><CadEditor project={project} close={()=>{setReady(false);setCad(false)}}/></SafeAreaView>;
+  const [cad,setCad]=useState(true);
+  if(cad&&loaded)return <SafeAreaView style={{flex:1,backgroundColor:"#f3f5f7"}}><StatusBar style="dark"/><CadEditor project={project} close={()=>{setReady(false);setCad(false)}}/></SafeAreaView>;
+  if(cad)return <SafeAreaView style={{flex:1,backgroundColor:"#f3f5f7",alignItems:"center",justifyContent:"center"}}><Text style={{fontSize:30,fontWeight:"800",color:"#1474dc"}}>My3D</Text><Text style={{color:"#42566d"}}>{status}</Text></SafeAreaView>;
   return <SafeAreaView style={s.safe}><StatusBar style="light" />
     <View style={s.header}><View><Text style={s.brand}>My<Text style={{ color: '#6ce6ce' }}>3D</Text></Text><Text style={s.subtitle}>XƯỞNG THIẾT KẾ CỦA BẠN</Text></View><View style={{ flex: 1 }} /><Text style={s.badge}>BẢN THỬ NGHIỆM</Text></View>
     <View style={s.projectBar}><TextInput accessibilityLabel="Tên dự án" value={nameDraft} editable={loaded} onChangeText={setNameDraft} onEndEditing={() => { const name = nameDraft.trim() || project.name; setNameDraft(name); if (name !== project.name) change({ ...project, name }); }} maxLength={80} style={s.projectName} /><Text style={s.muted}>{busy ? 'Đang xuất tệp…' : status}</Text></View>

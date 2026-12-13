@@ -23,7 +23,13 @@ Khi thay đổi cấu hình native trong `app.json` hoặc thêm plugin native, 
 
 ## Chế độ CAD ngoại tuyến
 
-Nhấn **Mở CAD**. Lần đầu ứng dụng chép các khối cơ bản vào bản CAD riêng nếu có tối đa 128 khối. Những lần sau ứng dụng mở bản CAD đã lưu. Dùng **Chép từ bản cơ bản** để thay thế bản CAD khi cần. Bản cơ bản vẫn dùng lưới tam giác, định dạng .my3d chỉ lưu bản cơ bản.
+Ứng dụng mở thẳng vào không gian CAD. Chạm tên bản vẽ ở góc trên trái để đổi tên hoặc mở chế độ cơ bản. Trong chế độ cơ bản, nhấn **Mở CAD** để quay lại.
+
+- Thanh công cụ bên trái mở Phác thảo, Thêm, Biến đổi và Công cụ. Khi phác thảo, có thể ẩn bảng thông số để vẽ rộng hơn và mở lại bằng nút Thông số.
+- Chạm một mặt khối định hướng ở góc trên phải để đặt góc nhìn. Nút hình ngôi nhà đưa mô hình về góc nhìn vừa khung. Góc dưới phải có thêm lựa chọn góc nhìn và nút bật hoặc tắt lưới.
+- Vật thể và Đo lường nằm ở góc dưới trái. Mở Lịch sử hoặc Xuất ở góc trên phải. Bảng Xuất có cả lệnh nhập tệp.
+
+Lần đầu ứng dụng chép các khối cơ bản vào bản CAD riêng nếu có tối đa 128 khối. Những lần sau ứng dụng mở bản CAD đã lưu. Dùng **Chép từ bản cơ bản** để thay thế bản CAD khi cần. Bản cơ bản vẫn dùng lưới tam giác, định dạng .my3d chỉ lưu bản cơ bản.
 
 - Bản CAD dùng OpenCASCADE qua occt-wasm 5.27.0, trục Z hướng lên, đơn vị mm. Thông tin nguồn và giấy phép nằm tại licenses/occt-wasm.
 - Chạm mặt cần chỉnh gần cạnh muốn bo hoặc vát. Mặt sáng và cạnh màu cam cho biết lựa chọn. Kiểm tra lựa chọn trước khi áp dụng. Để trừ hai khối, chọn khối đích rồi chọn khối công cụ trong Sửa khối.

@@ -1,6 +1,6 @@
 import {SketchPad} from './SketchPad';
 import React,{useState,useRef,useEffect} from 'react';
-import {View,ScrollView,Text,Pressable,TextInput,Alert,Modal,useWindowDimensions,StyleSheet} from 'react-native';
+import {Image,BackHandler,View,ScrollView,Text,Pressable,TextInput,Alert,Modal,useWindowDimensions,StyleSheet} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 import {File,Paths} from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -20,7 +20,13 @@ const defaults={w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value
 type Field=keyof typeof defaults;
 type Change={steps:Step[];future:Step[];save:boolean};
 const labels={w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
-const tabs=['Tạo khối','Phác thảo','Sửa khối','Biến đổi','Lịch sử'];
+const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
+const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
+type IconName=keyof typeof icons;
+function Icon({name,color='#253447',size=23}:{name:IconName;color?:string;size?:number}){
+ return <Image source={icons[name]} style={{width:size,height:size,tintColor:color}}/>;
+}
+const blue='#086dda';
 const fmt=(n:number)=>Number(n.toFixed(3)).toString().replace('.',',');
 export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const {width,height}=useWindowDimensions();
@@ -34,7 +40,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [bodies,setBodies]=useState<Summary[]>([]);
  const [selected,select]=useState(''),[tool,setTool]=useState('');
  const [pick,setPick]=useState<PickInfo>();
- const [tab,setTab]=useState(0),[values,setValues]=useState(defaults),[pad,setPad]=useState<Field>();
+ const [tab,setTab]=useState(-1),[values,setValues]=useState(defaults),[pad,setPad]=useState<Field>();
  const [points,setPoints]=useState<[number,number][]>([]);
  const [axis,setAxis]=useState(0);
  const pending=useRef<Change|null>(null);
@@ -60,6 +66,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      switch(m.type){
        case 'ready':
          if(loader.current)return;
+         post({type:'studio'});
          loader.current=new NativeKernelLoader(post,p=>progressTo(Math.floor(p*100)));
          statusTo('Đang nạp bộ dựng hình…');await loader.current.load();break;
        case 'kernelAck': loader.current?.acknowledge(m.token,m.index);break;
@@ -67,7 +74,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          const raw=await AsyncStorage.getItem(key);
          build(raw?JSON.parse(raw):project.solids.length<=128?imported():[],[],!raw);break;
        }
-       case 'cadPick': if(!busy){select(m.id??'');setPick(m.pick);if(m.pick)setTab(2)}break;
+       case 'cadPick': if(!busy){select(m.id??'');setPick(m.pick);setTab(m.pick?2:-1)}break;
        case 'cadBuilt':{
          const next=pending.current;if(!next)return;
          pending.current=null;
@@ -75,7 +82,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
          select(list.find(b=>!bodies.some(old=>old.bodyId===b.bodyId))?.bodyId??list.find(b=>b.bodyId===selected)?.bodyId??list.at(-1)?.bodyId??'');
          if(initial||list.some(b=>!bodies.some(old=>old.bodyId===b.bodyId)))post({type:'view',view:'iso'});
-         if(next.save&&next.steps.length>steps.length&&['extrude','revolve'].includes(next.steps.at(-1)?.type??''))setTab(2);
+         if(tab!==4)setTab(-1);
          init(false);
          if(next.save)await AsyncStorage.setItem(key,JSON.stringify(next.steps));
          statusTo('Đã lưu bản CAD trên máy');lock(false);break;
@@ -106,7 +113,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    }catch{if(alive.current)error(initial?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial)}
  }
  function btn(label:string,action:()=>void,active=false,disabled=false){
-   return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45}]}><Text style={[s.text,active&&{color:'#071e28',fontWeight:'700'}]}>{label}</Text></Pressable>
+   return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={({pressed})=>[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45},pressed&&{opacity:.65}]}><Text style={[s.text,active&&{color:'#fff',fontWeight:'700'}]}>{label}</Text></Pressable>
  }
  function inputs(...names:Field[]){return <View style={s.row}>{names.map(n=><View key={n} style={{flexGrow:1,minWidth:65}}>
    <Pressable onPress={()=>{if(!['angle','scale','count'].includes(n))setPad(n)}}><Text style={s.small}>{labels[n]}</Text></Pressable>
@@ -136,24 +143,98 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      append({...base,type:'import',name:result.assets[0].name,format,chunks});
    }catch{Alert.alert('Không nhập được tệp','Hãy chọn tệp STEP, STP, BREP nhị phân hoặc STL tối đa 512 KB.')}
  }
- const portrait=height>width;
- return <View style={{flex:1,backgroundColor:'#0c1725'}}>
- <View style={[s.row,{padding:8,alignItems:'center'}]}>
- <Pressable disabled={busy&&!initial} onPress={close} style={s.button}><Text style={s.text}>‹ Cơ bản</Text></Pressable>
- <Text style={s.title}>My3D  /  CAD</Text><Text numberOfLines={2} style={[s.small,{flex:1}]}>{status}{initial&&progress?' '+progress+'%':''}</Text>
- {btn('Hoàn tác',()=>build(steps.slice(0,-1),[...future,steps.at(-1)!]),false,!steps.length)}
- {btn('Làm lại',()=>build([...steps,future.at(-1)!],future.slice(0,-1)),false,!future.length)}
+
+ const [grid,toggleGrid]=useState(true);
+ const [sketchPanel,showSketchPanel]=useState(true);
+ const [projectName,rename]=useState('Thiết kế của tôi');
+
+ useEffect(()=>{AsyncStorage.getItem(key+'.name').then(v=>{if(v)rename(v)}).catch(()=>{})},[]);
+ const sketch=tab===1;
+ const compact=width<780;
+ const panel=tab>=0&&(!sketch||sketchPanel);
+ function open(n:number){
+   if(n===1)showSketchPanel(true);
+   setTab(tab===n?-1:n);
+ }
+ useEffect(()=>{
+   const sub=BackHandler.addEventListener('hardwareBackPress',()=>{
+     if(tab>=0){setTab(-1);return true}
+     if(selected){select('');setPick(undefined);return true}
+     return false;
+   });
+   return ()=>sub.remove();
+ },[tab,selected]);
+ function action(icon:IconName,label:string,run:()=>void,active=false,disabled=false,caption=false){
+   return <Pressable key={icon} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected:active,disabled}} disabled={disabled}
+     onPress={run} style={({pressed})=>[s.action,caption&&s.caption,active&&s.chosen,pressed&&s.pressed,disabled&&{opacity:.3}]}>
+     <Icon name={icon} color={active?blue:'#28384c'} size={caption?25:22}/>
+     {caption&&<Text style={[s.captionText,active&&{color:blue}]}>{label}</Text>}
+   </Pressable>
+ }
+ const view=(view:string)=>{post({type:'view',view});setTab(-1)};
+ const undo=()=>build(steps.slice(0,-1),[...future,steps.at(-1)!]);
+ const redo=()=>build([...steps,future.at(-1)!],future.slice(0,-1));
+ const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
+ const panelWidth=Math.min(316,width-(sketch?24:104));
+ const right=tab===4||tab===7||tab===8||sketch;
+ return <View style={{flex:1,backgroundColor:'#f3f5f7'}}>
+ <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:'#f3f5f7'}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
+ {sketch&&<SketchPad points={points} add={p=>setPoints(prev=>[...prev,p])}/>}
+ <View pointerEvents="box-none" style={s.top}>
+   <View style={[s.float,s.horizontal,{maxWidth:width*.4}]}>
+     <Pressable accessibilityRole="button" accessibilityLabel="Dự án" onPress={()=>open(6)} style={s.project}>
+       <View style={s.mark}><Icon name="cube" color="#fff" size={22}/></View>
+       {!compact&&<Text style={s.brand}>My3D</Text>}
+       {width>550&&<Text numberOfLines={1} style={s.name}>{projectName}</Text>}
+       <Icon name="down" size={15}/>
+     </Pressable>
+   </View>
+   <View style={[s.float,s.horizontal]}>
+     {action('undo','Hoàn tác',undo,false,busy||lost||!steps.length)}
+     {action('redo','Làm lại',redo,false,busy||lost||!future.length)}
+   </View>
+   <View style={{flex:1}}/>
+   {sketch?<Pressable style={s.primary} onPress={()=>setTab(-1)}><Icon name="check" color="white"/><Text style={s.white}>Xong</Text></Pressable>:<>
+   <View style={[s.float,s.horizontal]}>
+     {action('history','Lịch sử',()=>open(4),tab===4)}
+     {width>510&&action('home','Vừa khung',()=>view('iso'))}
+   </View>
+   <Pressable accessibilityRole="button" accessibilityLabel="Nhập và xuất" style={s.primary} onPress={()=>open(7)}>
+     <Icon name="share" color="#fff" size={20}/>{!compact&&<Text style={s.white}>Xuất</Text>}
+   </Pressable></>}
  </View>
- <View style={{flex:1,flexDirection:portrait?'column':'row'}}>
- <View style={{flex:1}}>
- <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:'#111d2c'}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
- <View style={{position:'absolute',top:8,left:8,right:8}}><ScrollView horizontal contentContainerStyle={{gap:5}}>{Object.entries({iso:'Vừa khung',top:'Trên',front:'Trước',right:'Phải',left:'Trái',bottom:'Dưới',back:'Sau'}).map(([view,name])=>btn(name,()=>post({type:'view',view})))}</ScrollView></View>
- <Text pointerEvents="none" style={[s.small,{position:'absolute',bottom:10,left:12,backgroundColor:'#101d2de0',padding:8}]}>{current?current.name+'   •   '+fmt(current.volumeMm3)+' mm³   •   '+fmt(current.surfaceAreaMm2)+' mm²':'Chọn khối hoặc tạo hình mới'} </Text>
- {tab===1&&<SketchPad points={points} add={p=>setPoints(prev=>[...prev,p])}/>}
+ {!sketch&&<>
+ <View pointerEvents="box-none" style={{position:'absolute',left:12,top:74,bottom:80,justifyContent:'center'}}>
+   <View style={[s.float,{maxHeight:'100%',padding:4}]}>
+     <ScrollView showsVerticalScrollIndicator={false} style={{flexGrow:0}}>
+     {tools.map(([icon,n])=>action(icon,tabs[n],()=>open(n),tab===n,false,true))}
+     </ScrollView>
+   </View>
  </View>
- <ScrollView style={{backgroundColor:'#101d2d',flexGrow:0,flexShrink:0,width:portrait?'100%':326,...(portrait?{maxHeight:height*.46}:{})}} contentContainerStyle={{padding:12,gap:10}} keyboardShouldPersistTaps="handled">
- <View style={s.row}>{tabs.map((t,i)=>btn(t,()=>setTab(i),i===tab))}</View>
- <Text style={s.title}>{tabs[tab]}   /   mm</Text>
+ <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,left:12}]}>
+   {action('items','Vật thể',()=>open(5),tab===5)}
+   {action('ruler','Đo lường',()=>open(9),tab===9)}
+ </View>
+ <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,right:12}]}>
+   {action('fit','Góc nhìn',()=>open(8),tab===8)}
+   <Pressable accessibilityLabel="Bật hoặc tắt lưới" onPress={()=>{post({type:'grid',visible:!grid});toggleGrid(!grid)}} style={s.project}>
+     <Icon name="grid" size={20} color={grid?blue:'#6d7d8d'}/><Text style={s.text}>mm</Text>
+   </Pressable>
+ </View>
+ </>}
+ {sketch&&!sketchPanel&&<View style={{position:'absolute',top:76,right:14}}>{btn('Thông số',()=>showSketchPanel(true),true)}</View>}
+ {(busy||lost||current||(!bodies.length&&tab<0))&&!sketch&&width>515&&
+   <View pointerEvents="none" style={[s.float,s.info,{maxWidth:width-292}]}>
+     {busy||lost?<Text style={s.text}>{status}{initial&&progress?' '+progress+'%':''}</Text>:
+       current?<Text numberOfLines={1} style={s.text}>{current.name}    ·    {fmt(current.volumeMm3)} mm³    ·    {fmt(current.surfaceAreaMm2)} mm²</Text>:
+       <Text style={s.small}>Chọn Phác thảo hoặc Thêm để bắt đầu</Text>}
+   </View>}
+ {panel&&<View key={tab} style={[s.float,s.panel,{width:panelWidth,maxHeight:Math.max(140,height-210)},right?{right:12}:{left:tab===6?12:93},tab===5||tab===9||tab===8?{bottom:74}:{top:74}]}>
+   <View style={s.panelHeader}>
+     <Text style={s.title}>{tabs[tab]}</Text>
+     {action('close',sketch?'Ẩn thông số':'Đóng',()=>sketch?showSketchPanel(false):setTab(-1))}
+   </View>
+   <ScrollView keyboardShouldPersistTaps="handled" style={{flexGrow:0}} contentContainerStyle={{padding:14,gap:12}}>
  {tab===0&&<>
  {inputs('w','d','h')}{inputs('x','y','z')}{inputs('angle')}
  <Text style={s.small}>Tâm đáy tại X, Y, Z • Xoay quanh Z. Chạm tên kích thước để mở máy tính.</Text>
@@ -167,7 +248,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {inputs('h','angle')}
  <View style={s.row}>{btn('Đùn khối',()=>append({...base,type:'extrude',name:'Đùn khối',points,value:num('h')}),true,points.length<3)}{btn('Quay tạo khối',()=>append({...base,type:'revolve',name:'Quay tạo khối',points,value:num('angle')}),false,points.length<3)}</View>
  </>}
- {(tab===2||tab===3)&&!current&&<Text style={s.small}>Chọn vật thể bên dưới để chỉnh sửa.</Text>}
+ {(tab===2||tab===3)&&!current&&<Text style={s.small}>Chạm một vật thể hoặc chọn trong danh sách để chỉnh sửa.</Text>}
  {tab===2&&current&&<>
  <Text style={s.text}>Đích • {current.name}</Text>
  {pick?<><Text style={s.small}>Mặt sáng {fmt(pick.area??0)} mm² • Cạnh gần nhất màu cam {fmt(pick.length??0)} mm</Text>
@@ -196,25 +277,66 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{btn('Dãy thẳng',()=>append({...base,type:'patternLinear',name:'Dãy thẳng',direction:dir,count:num('count'),spacingMm:num('spacing')}))}{btn('Dãy tròn 360°',()=>append({...base,type:'patternCircular',name:'Dãy tròn',axisOrigin:xyz,axisDirection:dir,count:num('count'),totalAngleDeg:360}))}</View>
  </>}
  {tab===4&&<>
+ {!steps.length&&<Text style={s.small}>Chưa có thao tác nào trong bản CAD.</Text>}
  {steps.map((f,i)=><View key={f.id}>{btn((i+1)+' • '+f.name,()=>build(steps.slice(0,i+1),[...future,...steps.slice(i+1).reverse()]),i===steps.length-1)}</View>)}
  <Text style={s.small}>Chọn bước để quay lại. Dùng Làm lại để tiến tới bước kế tiếp.</Text>
  {steps.at(-1)?.type==='transform'&&<>{inputs('x','y','z')}{btn('Sửa độ dịch bước cuối',()=>{const f=steps.at(-1);if(f?.type==='transform'&&xyz.every(Number.isFinite))build([...steps.slice(0,-1),{...f,translationMm:xyz}])})}</>}
  </>}
- <Text style={s.title}>Vật thể / {bodies.length}</Text>
- <View style={s.row}>{bodies.map(b=><View key={b.bodyId}>{btn(b.name,()=>{select(b.bodyId);setTool('');setPick(undefined)},selected===b.bodyId)}</View>)}</View>
+ {tab===9&&<>
+ {current?<><Text style={s.title}>{current.name}</Text>
+ <Text style={s.text}>Thể tích    {fmt(current.volumeMm3)} mm³</Text>
+ <Text style={s.text}>Diện tích    {fmt(current.surfaceAreaMm2)} mm²</Text>
+ {current.boundingBox.max.map((v,i)=><Text key={i} style={s.text}>Kích thước {['X','Y','Z'][i]}    {fmt(v-current.boundingBox.min[i])} mm</Text>)}
+ {pick&&<Text style={s.text}>Cạnh    {fmt(pick.length??0)} mm • Mặt    {fmt(pick.area??0)} mm²</Text>}
+ </>:<Text style={s.small}>Chọn vật thể để xem kích thước.</Text>}
+ </>}
+ {(tab===5||tab===9||tab===3||tab===2)&&<>
+ <Text style={s.small}>{bodies.length?bodies.length+' vật thể':'Chưa có vật thể'}</Text>
+ {bodies.map(b=><View key={b.bodyId}>{btn(b.name,()=>{select(b.bodyId);setTool('');setPick(undefined);if(tab===5)setTab(-1)},selected===b.bodyId)}</View>)}
+ {!bodies.length&&btn('Thêm vật thể',()=>setTab(0),true)}
+ </>}
+ {tab===8&&<>
+ <View style={s.row}>{Object.entries({iso:'Vừa khung',top:'Trên',front:'Trước',right:'Phải',left:'Trái',bottom:'Dưới',back:'Sau'}).map(([id,name])=>btn(name,()=>view(id)))}</View>
+ <Text style={s.small}>Chạm một mặt của khối định hướng để nhìn thẳng vào mặt đó.</Text>
+ </>}
+ {tab===7&&<>
  {btn('Nhập STEP, BREP, STL',()=>void importCad())}
  <Text style={s.small}>Tệp nhập tối đa 512 KB. STL chỉ có lưới tam giác. Thể tích lưới hở không đáng tin cậy.</Text>
  <Text style={s.title}>Xuất tất cả khối</Text>
  <View style={s.row}>{['step','brep','stl'].map(format=>btn(format.toUpperCase(),()=>{lock(true);statusTo('Đang xuất tệp…');post({type:'cadExport',format})},false,!bodies.length))}</View>
+ </>}
+ {tab===6&&<>
+ <Text style={s.small}>Tên bản CAD</Text>
+ <TextInput style={s.input} accessibilityLabel="Tên bản CAD" maxLength={64} value={projectName} onChangeText={rename} onEndEditing={()=>{
+   const name=projectName.trim()||'Thiết kế của tôi';rename(name);AsyncStorage.setItem(key+'.name',name).catch(()=>Alert.alert('Không lưu được tên'));
+ }}/>
+ <Text style={s.small}>{status}</Text>
+ <Pressable style={s.button} disabled={busy&&!initial} onPress={close}><Text style={s.text}>Mở chế độ cơ bản</Text></Pressable>
  <Text style={s.small}>Bản CAD tự lưu riêng. Thay bản này sẽ xóa lịch sử CAD hiện tại. Hãy xuất tệp trước.</Text>
  {[false,true].map(empty=>{
  const name=empty?'Tạo bản CAD trống':'Chép từ bản cơ bản';return btn(name,()=>Alert.alert(name,'Thay toàn bộ bản CAD hiện tại?',[{text:'Hủy'},{text:'Thay bản',onPress:()=>build(empty?[]:imported())}]),false,!empty&&project.solids.length>128)
  })}
+ </>}
  </ScrollView>
- </View>
+ </View>}
  <Modal transparent visible={!!pad} onRequestClose={()=>setPad(undefined)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{pad&&<CadNumpad title={labels[pad]} unit="mm" allowNegative initialValueMm={num(pad)||0} onCancel={()=>setPad(undefined)} onConfirm={v=>{setValues({...values,[pad]:String(v)});setPad(undefined)}}/>}</ScrollView></Modal>
  </View>
 }
 const s=StyleSheet.create({
- row:{flexDirection:'row',flexWrap:'wrap',gap:6},title:{color:'#70e6d2',fontWeight:'700',fontSize:16},small:{color:'#aec4db',fontSize:12,lineHeight:19},text:{color:'#edf5ff',fontSize:13},button:{backgroundColor:'#22364c',minHeight:46,paddingHorizontal:11,borderRadius:9,justifyContent:'center'},active:{backgroundColor:'#70e6d2'},input:{color:'#f4faff',backgroundColor:'#1c2d42',padding:11,minHeight:46,borderRadius:8}
+ float:{backgroundColor:'#ffffff',borderRadius:14,borderColor:'#dce2ea',borderWidth:StyleSheet.hairlineWidth,elevation:5,shadowColor:'#475569'},
+ top:{position:'absolute',left:12,right:12,top:10,flexDirection:'row',gap:10,alignItems:'center'},
+ horizontal:{flexDirection:'row',alignItems:'center',paddingHorizontal:3},
+ action:{width:46,height:46,justifyContent:'center',alignItems:'center',borderRadius:10},
+ caption:{width:64,height:66,gap:5},captionText:{fontSize:11,fontWeight:'600',color:'#253447'},
+ chosen:{backgroundColor:'#e3f0ff'},pressed:{backgroundColor:'#cce5ff'},
+ project:{flexDirection:'row',alignItems:'center',paddingHorizontal:10,gap:8,minHeight:46,flexShrink:1},
+ mark:{backgroundColor:blue,borderRadius:8,width:30,height:30,alignItems:'center',justifyContent:'center'},
+ brand:{fontSize:17,fontWeight:'800',color:'#1c293d'},name:{flexShrink:1,maxWidth:220,fontSize:14,fontWeight:'500',color:'#4b5c71'},
+ primary:{backgroundColor:blue,paddingHorizontal:14,minHeight:46,flexDirection:'row',alignItems:'center',borderRadius:13,gap:7,elevation:3},
+ white:{fontSize:14,color:'#fff',fontWeight:'600'},
+ info:{position:'absolute',bottom:16,alignSelf:'center',paddingVertical:12,paddingHorizontal:18},
+ panel:{position:'absolute',overflow:'hidden'},panelHeader:{paddingLeft:16,paddingRight:4,borderBottomWidth:1,borderColor:'#e6eaf0',flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ row:{flexDirection:'row',flexWrap:'wrap',gap:6},title:{color:'#1d2c40',fontWeight:'700',fontSize:17},small:{color:'#586b7e',fontSize:12,lineHeight:18},text:{color:'#26384e',fontSize:13,fontWeight:'500'},
+ button:{backgroundColor:'#edf2f8',minHeight:44,paddingHorizontal:12,borderRadius:10,justifyContent:'center',alignItems:'center'},active:{backgroundColor:blue},
+ input:{color:'#172b40',backgroundColor:'#eef3f8',fontSize:15,padding:10,minHeight:44,borderRadius:9}
 });

@@ -22,3 +22,4 @@ Nhân đã chọn để thử nghiệm tích hợp: occt-wasm@5.27.0, xem KERNEL
 ## Tích hợp CAD trên Android
 - Đã nối App.tsx → CadEditor.tsx → cadView.ts → worker.ts → replay.ts → OcctAdapter. Bản CAD tự lưu riêng. Không dùng bộ nhớ đệm lịch sử cũ. Bài tests/replay.test.mjs kiểm tra nhân đóng gói bằng Worker, gồm sửa độ dịch và nhập lại BREP.
 - Antigravity tiếp tục sửa bộ nhớ đệm lịch sử cũ trong vùng sở hữu của mình. Xin xác nhận bằng COORDINATION.md. Không sửa CadEditor.tsx, cadView.ts, src/kernel, App.tsx, src/viewport.ts hoặc tệp tự sinh.
+Giao diện tablet ngày 13/12: Codex sửa App.tsx, CadEditor.tsx, SketchPad.tsx, cadView.ts và viewport.ts, bổ sung khối điều hướng và biểu tượng. Antigravity vui lòng rà soát bố cục cảm ứng trong ANTIGRAVITY_REVIEW.md, không sửa các tệp tích hợp.
