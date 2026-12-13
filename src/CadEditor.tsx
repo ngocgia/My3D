@@ -28,6 +28,7 @@ import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} fro
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
 import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
+import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
@@ -586,6 +587,22 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [stepName,setStepName]=useState<string|null>(null);
  const [onlyBody,setOnlyBody]=useState(false);
  const history=React.useMemo(()=>activeSteps(steps),[steps]);
+ // Biến dùng chung: tính theo thứ tự phụ thuộc; đổi biến thì tính lại mọi công thức và dựng lại.
+ const variables=items.variables??[];
+ const varResult=React.useMemo(()=>evaluateVariables(variables),[items.variables]);
+ const formulaErrors=React.useMemo(()=>applyFormulas(steps,varResult.values).errors,[steps,varResult]);
+ const [varDraft,setVarDraft]=useState<{name:string;expr:string;editing?:string}|null>(null);
+ function changeVariables(next:Variable[]){
+   const r=evaluateVariables(next);
+   const bad=Object.entries(r.errors).find(([n])=>!evaluateVariables(variables).errors[n]);
+   if(bad)return Alert.alert('Biến '+bad[0],bad[1]);
+   const applied=applyFormulas(steps,r.values);
+   const failed=Object.entries(applied.errors)[0];
+   if(failed)return Alert.alert('Công thức không tính được',(steps.find(x=>x.id===failed[0])?.name??'')+': '+failed[1]);
+   itemsTask(st=>({...st,variables:next.length?next:undefined}));
+   if(applied.changed)build(applied.steps);
+   setVarDraft(null);
+ }
  function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
  const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
  const panelWidth=Math.min(316,width-(sketch?24:104));
@@ -879,17 +896,16 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
        <View style={s.row}>{btn('Lưu tên',()=>{historyTask(()=>renameStep(steps,f.id,stepName));setStepName(null)},true)}{btn('Hủy',()=>setStepName(null))}</View>
      </>:paramDraft?<>
        {params.map(q=><View key={q.path} style={{gap:4}}><Text style={s.small}>{q.label}</Text>
-         <TextInput style={s.input} accessibilityLabel={q.label} keyboardType="numeric" value={paramDraft[q.path]??''} onChangeText={t=>setParamDraft({...paramDraft,[q.path]:t})}/></View>)}
+         <TextInput style={s.input} accessibilityLabel={q.label} autoCapitalize="none" autoCorrect={false} value={paramDraft[q.path]??''} onChangeText={t=>setParamDraft({...paramDraft,[q.path]:t})}/></View>)}
        <View style={s.row}>{btn('Áp dụng',()=>{
          try{
-           const vals=Object.fromEntries(Object.entries(paramDraft).map(([k,v])=>[k,Number(v.replace(',','.'))]));
-           const next=withParams(f,vals);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
+           const next=setFromText(f,paramDraft,varResult.values);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
          }catch(e){Alert.alert('Thông số',e instanceof Error?e.message:'')}
        },true)}{btn('Hủy',()=>setParamDraft(null))}</View>
-       <Text style={s.small}>Áp dụng sẽ dựng lại toàn bộ lịch sử. Bấm Hủy để giữ nguyên kết quả hiện tại.</Text>
+       <Text style={s.small}>Nhập số hoặc công thức theo biến, ví dụ: dai * 2 + 5. Áp dụng sẽ dựng lại toàn bộ lịch sử. Bấm Hủy để giữ nguyên kết quả hiện tại.</Text>
      </>:<>
        <View style={s.row}>
-         {btn('Sửa thông số',()=>setParamDraft(Object.fromEntries(params.map(q=>[q.path,String(Number(q.value.toFixed(6)))]))),false,!params.length)}
+         {btn('Sửa thông số',()=>setParamDraft(Object.fromEntries(params.map(q=>[q.path,f.exprs?.[q.path]??String(Number(q.value.toFixed(6)))]))),false,!params.length)}
          {btn('Đổi tên',()=>setStepName(f.name))}
          {btn(f.suppressed?'Bật lại':'Tạm tắt',()=>historyTask(()=>setSuppressed(steps,f.id,!f.suppressed)),!!f.suppressed)}
        </View>
@@ -905,9 +921,26 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          })}
        </View>
        {!params.length&&<Text style={s.small}>Bước này không có thông số số để sửa.</Text>}
+       {f.exprs&&<Text style={s.small}>Công thức: {Object.entries(f.exprs).map(([k,e])=>(params.find(q=>q.path===k)?.label??k)+' = '+e).join(' · ')}</Text>}
+       {formulaErrors[f.id]&&<Text style={[s.small,{color:pal.danger}]}>{formulaErrors[f.id]}</Text>}
      </>}
    </>;
  })()}
+ <Text style={s.title}>Biến dùng chung</Text>
+ {variables.map(v=><View key={v.name} style={s.row}>
+   {btn(v.name+' = '+v.expr+(varResult.errors[v.name]?' · lỗi':v.expr.trim()!==String(varResult.values[v.name])?' → '+Number(varResult.values[v.name]?.toFixed(4)):''),()=>setVarDraft({name:v.name,expr:v.expr,editing:v.name}),varDraft?.editing===v.name)}
+   {btn('Xóa',()=>{const used=usesOf(v.name,variables,steps);if(used.length)return Alert.alert('Biến đang được dùng',used.join(', '));changeVariables(variables.filter(x=>x.name!==v.name))})}
+ </View>)}
+ {varDraft?<>
+   {!varDraft.editing&&<TextInput style={s.input} accessibilityLabel="Tên biến" placeholder="Tên biến, ví dụ: dai" placeholderTextColor={pal.placeholder} autoCapitalize="none" autoCorrect={false} value={varDraft.name} onChangeText={t=>setVarDraft({...varDraft,name:t.trim()})}/>}
+   <TextInput style={s.input} accessibilityLabel="Giá trị hoặc công thức của biến" placeholder="Giá trị hoặc công thức, ví dụ: rong / 2" placeholderTextColor={pal.placeholder} autoCapitalize="none" autoCorrect={false} value={varDraft.expr} onChangeText={t=>setVarDraft({...varDraft,expr:t})}/>
+   <View style={s.row}>{btn('Lưu biến',()=>{
+     if(!varDraft.editing){const err=nameError(varDraft.name,variables);if(err)return Alert.alert('Tên biến',err)}
+     if(!varDraft.expr.trim())return Alert.alert('Hãy nhập giá trị cho biến.');
+     changeVariables(varDraft.editing?variables.map(x=>x.name===varDraft.editing?{...x,expr:varDraft.expr.trim()}:x):[...variables,{name:varDraft.name,expr:varDraft.expr.trim()}]);
+   },true)}{btn('Hủy',()=>setVarDraft(null))}</View>
+ </>:btn('Thêm biến',()=>setVarDraft({name:'',expr:''}),false,variables.length>=64)}
+ <Text style={s.small}>Dùng tên biến trong ô thông số của bước (Sửa thông số). Đổi giá trị biến một lần, mọi kích thước dùng nó được tính và dựng lại. Vòng phụ thuộc giữa các biến bị từ chối.</Text>
  </>}
  {tab===9&&<>
  {current?<><Text style={s.title}>{current.name}</Text>

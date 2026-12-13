@@ -6,7 +6,8 @@ export type BodyMeta = { name?: string; hidden?: boolean; locked?: boolean; grou
 export type GroupMeta = { id: string; name: string; hidden?: boolean };
 // Góc nhìn đã lưu: vị trí máy quay, điểm nhìn, độ phóng (phép chiếu song song) và loại phép chiếu.
 export type SavedView = { id: string; name: string; position: [number, number, number]; target: [number, number, number]; zoom: number; flat: boolean };
-export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[]; views?: SavedView[] };
+// variables: biến tham số dùng chung của dự án (tên và biểu thức), lưu cùng dự án và trong tệp.
+export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[]; views?: SavedView[]; variables?: { name: string; expr: string }[] };
 export const MAX_VIEWS = 16;
 export const MAX_ITEM_ENTRIES = 512;
 export const MAX_GROUPS = 64;
@@ -19,7 +20,13 @@ const validId = (v: unknown): v is string => typeof v === 'string' && v.length >
 export function sanitizeItems(value: unknown): ItemState {
   const out = emptyItems();
   if (!value || typeof value !== 'object') return out;
-  const v = value as { bodies?: unknown; groups?: unknown; views?: unknown };
+  const v = value as { bodies?: unknown; groups?: unknown; views?: unknown; variables?: unknown };
+  if (Array.isArray(v.variables)) for (const raw of v.variables.slice(0, 64)) {
+    const r = raw as Record<string, unknown> | null;
+    if (!r || typeof r.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(r.name) || typeof r.expr !== 'string' || !r.expr.trim() || r.expr.length > 200) continue;
+    if ((out.variables ?? []).some(x => x.name === r.name)) continue;
+    (out.variables ??= []).push({ name: r.name, expr: r.expr.replace(/[\u0000-\u001f]/g, '') });
+  }
   const vec = (a: unknown): [number, number, number] | null => Array.isArray(a) && a.length === 3 && a.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e7) ? [a[0], a[1], a[2]] : null;
   if (Array.isArray(v.views)) for (const raw of v.views.slice(0, MAX_VIEWS)) {
     if (!raw || typeof raw !== 'object') continue;

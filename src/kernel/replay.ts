@@ -8,8 +8,9 @@ import {activeSteps} from '../historyOps.ts';
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
-// suppressed: tạm tắt bước; stop: điểm dừng lịch sử, các bước sau nó chưa được dựng.
-export type StepFlags = {suppressed?:boolean; stop?:boolean};
+// suppressed: tạm tắt bước; stop: điểm dừng lịch sử, các bước sau nó chưa được dựng;
+// exprs: công thức theo biến của từng thông số (bộ dựng chỉ đọc giá trị số).
+export type StepFlags = {suppressed?:boolean; stop?:boolean; exprs?:Record<string,string>};
 export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
   | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame}&Options)

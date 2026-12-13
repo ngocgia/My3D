@@ -116,6 +116,10 @@ export function sanitizeStep(raw: unknown): Step {
   const step = sanitizeStepBody(raw), s = raw as Record<string, unknown>;
   if (s.suppressed === true) step.suppressed = true;
   if (s.stop === true) step.stop = true;
+  if (isObject(s.exprs)) {
+    const entries = Object.entries(s.exprs as Record<string, unknown>).filter(([k, v]) => /^[A-Za-z]+(\.[A-Za-z0-9]+)*$/.test(k) && k.length <= 40 && typeof v === 'string' && v.trim() && v.length <= 200).slice(0, 32);
+    if (entries.length) step.exprs = Object.fromEntries(entries) as Record<string, string>;
+  }
   return step;
 }
 function sanitizeStepBody(raw: unknown): Step {

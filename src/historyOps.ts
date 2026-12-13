@@ -123,8 +123,8 @@ export function paramsOf(step: Step): Param[] {
         : [p('width', 'Đường kính (mm)', { min: 0 }), p('height', 'Chiều cao (mm)', { min: 0 })];
       return [...size, ...xyz('position', 'Vị trí', step), ...xyz('rotationDeg', 'Góc', step)];
     }
-    case 'extrude': return [p('value', 'Khoảng đùn (mm)'), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : [])];
-    case 'revolve': return [p('value', 'Góc quay (°)', { min: -360, max: 360 })];
+    case 'extrude': return [p('value', 'Khoảng đùn (mm)'), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...profileParams(step)];
+    case 'revolve': return [p('value', 'Góc quay (°)', { min: -360, max: 360 }), ...profileParams(step)];
     case 'fillet': return [p('value', 'Bán kính bo (mm)', { min: 0 })];
     case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 })];
     case 'shell': return [p('value', 'Độ dày vỏ (mm)', { min: 0 })];
@@ -134,6 +134,34 @@ export function paramsOf(step: Step): Param[] {
     case 'patternLinear': return [p('count', 'Số bản', { integer: true, min: 1 }), p('spacingMm', 'Khoảng cách (mm)'), ...(step.secondCount !== undefined ? [p('secondCount', 'Số bản hướng 2', { integer: true, min: 1 }), p('secondSpacingMm', 'Khoảng cách hướng 2 (mm)')] : [])];
     case 'patternCircular': return [p('count', 'Số bản', { integer: true, min: 2 }), p('totalAngleDeg', 'Góc trải (°)', { min: -360, max: 360 })];
     default: return [];
+  }
+}
+// Kích thước của biên dạng phác thảo đã dùng để đùn hoặc quay: đường kính tròn, cạnh chữ nhật,
+// trục elip, đường kính vùng tròn. Sửa ở đây thì khối 3D dựng lại theo biên dạng mới.
+type Profiled = Extract<Step, { type: 'extrude' | 'revolve' }>;
+function profileParams(step: Profiled): Param[] {
+  if (step.regions?.length) return step.regions.flatMap((r, i) => r.oval && Math.abs(r.oval.rx - r.oval.ry) < 1e-9
+    ? [{ path: `regions.${i}.d`, label: step.regions!.length > 1 ? `Đường kính vùng ${i + 1} (mm)` : 'Đường kính biên dạng (mm)', value: 2 * r.oval.rx, min: 0 }] : []);
+  const [a, b] = step.points;
+  if (!a || !b) return [];
+  if (step.kind === 'circle') return [{ path: 'profile.d', label: 'Đường kính biên dạng (mm)', value: 2 * Math.hypot(b[0] - a[0], b[1] - a[1]), min: 0 }];
+  if (step.kind === 'rectangle') return [{ path: 'profile.w', label: 'Rộng biên dạng (mm)', value: Math.abs(b[0] - a[0]), min: 0 }, { path: 'profile.h', label: 'Cao biên dạng (mm)', value: Math.abs(b[1] - a[1]), min: 0 }];
+  if (step.kind === 'ellipse') return [{ path: 'profile.w', label: 'Trục ngang biên dạng (mm)', value: 2 * Math.abs(b[0] - a[0]), min: 0 }, { path: 'profile.h', label: 'Trục dọc biên dạng (mm)', value: 2 * Math.abs(b[1] - a[1]), min: 0 }];
+  return [];
+}
+function setProfile(step: Record<string, unknown>, path: string, v: number) {
+  const st = step as unknown as Profiled, parts = path.split('.');
+  if (parts[0] === 'regions') { const o = st.regions![Number(parts[1])].oval!; o.rx = o.ry = v / 2; return; }
+  const [a, b] = st.points;
+  if (st.kind === 'circle') {
+    // Giữ hướng bán kính cũ, chỉ đổi độ dài.
+    const r = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    st.points[1] = [a[0] + (b[0] - a[0]) / r * v / 2, a[1] + (b[1] - a[1]) / r * v / 2];
+  } else {
+    const half = st.kind === 'ellipse' ? v / 2 : v, k = parts[1] === 'w' ? 0 : 1;
+    const next: [number, number] = [b[0], b[1]];
+    next[k] = a[k] + (Math.sign(b[k] - a[k]) || 1) * half;
+    st.points[1] = next;
   }
 }
 // Gán giá trị mới cho các thông số; kiểm tra số hợp lệ, số nguyên và giới hạn.
@@ -147,6 +175,7 @@ export function withParams(step: Step, values: Record<string, number>): Step {
     if (q.integer && !Number.isInteger(v)) throw Error(`${q.label} phải là số nguyên.`);
     if (q.min !== undefined && (q.min === 0 ? v <= 0 : v < q.min)) throw Error(`${q.label} phải ${q.min === 0 ? 'lớn hơn 0' : 'từ ' + q.min + ' trở lên'}.`);
     if (q.max !== undefined && v > q.max) throw Error(`${q.label} không được vượt ${q.max}.`);
+    if (path.startsWith('profile.') || /^regions\.\d+\.d$/.test(path)) { setProfile(next, path, v); continue; }
     const keys = path.split('.'), last = keys.pop()!;
     const holder = keys.reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, next);
     holder[last] = v;
