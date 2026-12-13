@@ -4,7 +4,10 @@ import type { Step } from './kernel/replay';
 
 export type BodyMeta = { name?: string; hidden?: boolean; locked?: boolean; groupId?: string };
 export type GroupMeta = { id: string; name: string; hidden?: boolean };
-export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[] };
+// Góc nhìn đã lưu: vị trí máy quay, điểm nhìn, độ phóng (phép chiếu song song) và loại phép chiếu.
+export type SavedView = { id: string; name: string; position: [number, number, number]; target: [number, number, number]; zoom: number; flat: boolean };
+export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[]; views?: SavedView[] };
+export const MAX_VIEWS = 16;
 export const MAX_ITEM_ENTRIES = 512;
 export const MAX_GROUPS = 64;
 export const emptyItems = (): ItemState => ({ bodies: {}, groups: [] });
@@ -16,7 +19,16 @@ const validId = (v: unknown): v is string => typeof v === 'string' && v.length >
 export function sanitizeItems(value: unknown): ItemState {
   const out = emptyItems();
   if (!value || typeof value !== 'object') return out;
-  const v = value as { bodies?: unknown; groups?: unknown };
+  const v = value as { bodies?: unknown; groups?: unknown; views?: unknown };
+  const vec = (a: unknown): [number, number, number] | null => Array.isArray(a) && a.length === 3 && a.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e7) ? [a[0], a[1], a[2]] : null;
+  if (Array.isArray(v.views)) for (const raw of v.views.slice(0, MAX_VIEWS)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>, position = vec(r.position), target = vec(r.target);
+    if (!validId(r.id) || !position || !target || (out.views ?? []).some(x => x.id === r.id)) continue;
+    if (Math.hypot(position[0] - target[0], position[1] - target[1], position[2] - target[2]) < 1e-6) continue;
+    const zoom = typeof r.zoom === 'number' && Number.isFinite(r.zoom) && r.zoom > 0 && r.zoom < 1e4 ? r.zoom : 1;
+    (out.views ??= []).push({ id: r.id, name: cleanText(r.name, 60) || 'Góc nhìn', position, target, zoom, flat: r.flat === true });
+  }
   if (Array.isArray(v.groups)) for (const g of v.groups.slice(0, MAX_GROUPS)) {
     if (!g || !validId(g.id) || out.groups.some(x => x.id === g.id)) continue;
     const group: GroupMeta = { id: g.id, name: cleanText(g.name, 80) || 'Nhóm' };
@@ -108,3 +120,14 @@ export function modifiedBodies(step: Step): string[] {
   }
 }
 export const lockedTargets = (state: ItemState, step: Step) => modifiedBodies(step).filter(id => isLocked(state, id));
+
+// Thêm góc nhìn mới (giới hạn số lượng, bỏ góc cũ nhất khi đầy) hoặc xóa theo mã.
+export function addView(state: ItemState, view: SavedView): ItemState {
+  const views = [...(state.views ?? []).filter(v => v.id !== view.id), view].slice(-MAX_VIEWS);
+  return sanitizeItems({ ...state, views });
+}
+export function removeView(state: ItemState, id: string): ItemState {
+  const views = (state.views ?? []).filter(v => v.id !== id);
+  const { views: _old, ...rest } = state;
+  return views.length ? { ...rest, views } : rest;
+}

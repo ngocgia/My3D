@@ -1,5 +1,7 @@
 import {createViewCube} from './viewCube';
 import {cadView} from './cadView';
+import {createGestureTracker,LONG_MS,type PointerSample} from './gestures';
+import {shortcutOf} from './shortcuts';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Solid } from './model';
@@ -87,9 +89,10 @@ try {
   }
   const cad=cadView(group,send,()=>{radius=new THREE.Box3().setFromObject(group).getBoundingSphere(new THREE.Sphere()).radius;requestRender()},dispose);
   const ray = new THREE.Raycaster();
-  const pointers = new Map<number, { x: number; y: number }>(); let multiTouch = false;
   // Chế độ chọn vùng: kéo một ngón vẽ khung chọn thay vì xoay mô hình.
   let boxMode=false,box:{id:number;x:number;y:number}|null=null;
+  // penOnly: ngón tay chỉ xoay, thu phóng; chọn bằng bút.
+  let penOnly=false;
   const frameBox=document.createElement('div');
   frameBox.style.cssText='position:absolute;display:none;border:1.5px solid #086dda;background:rgba(8,109,218,.12);pointer-events:none';
   document.body.appendChild(frameBox);
@@ -99,38 +102,78 @@ try {
     frameBox.style.left=Math.min(x,box.x)+'px';frameBox.style.top=Math.min(y,box.y)+'px';
     frameBox.style.width=Math.abs(x-box.x)+'px';frameBox.style.height=Math.abs(y-box.y)+'px';
   }
-  // Kéo tay nắm biến đổi: tắt xoay camera trong lúc kéo một ngón.
-  let gizmoPointer:number|null=null;
-  const rayAt=(e:PointerEvent)=>{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);return ray.ray};
-  renderer.domElement.addEventListener('pointerdown', e => {
-    if(cad.active&&!boxMode&&!pointers.size&&gizmoPointer===null&&cad.gizmoDown(rayAt(e))){gizmoPointer=e.pointerId;controls.enabled=false;return}
-    if(boxMode&&cad.active&&!box&&!pointers.size){box={id:e.pointerId,x:e.clientX,y:e.clientY};return}
-    if (!pointers.size) multiTouch = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pointers.size > 1) multiTouch = true; });
-  renderer.domElement.addEventListener('pointermove', e => { if(gizmoPointer===e.pointerId){cad.gizmoMove(rayAt(e));return} if(box&&e.pointerId===box.id)drawBox(e.clientX,e.clientY); });
-  renderer.domElement.addEventListener('pointerup', e => {
-    if(gizmoPointer===e.pointerId){gizmoPointer=null;cad.gizmoUp();controls.enabled=!boxMode;return}
+  // Cử chỉ: chạm, chạm hai lần, nhấn giữ; bút chọn và quét vùng, ngón tay xoay; bỏ qua lòng bàn tay khi đang dùng bút.
+  const gestures=createGestureTracker();
+  let gizmoPointer:number|null=null,longTimer:ReturnType<typeof setTimeout>|null=null;
+  const syncControls=()=>{controls.enabled=!boxMode&&gizmoPointer===null&&!box&&!gestures.penDown};
+  const stopLong=()=>{if(longTimer!==null){clearTimeout(longTimer);longTimer=null}};
+  const onCanvas=(e:Event)=>e.target===renderer.domElement;
+  const sample=(e:PointerEvent):PointerSample=>({id:e.pointerId,kind:e.pointerType==='pen'?'pen':e.pointerType==='mouse'?'mouse':'touch',x:e.clientX,y:e.clientY,t:e.timeStamp,w:e.width,h:e.height});
+  const block=(e:PointerEvent)=>{e.stopImmediatePropagation();e.preventDefault()};
+  const rayXY=(x:number,y:number)=>{ray.setFromCamera(new THREE.Vector2(x/innerWidth*2-1,1-y/innerHeight*2),camera);return ray.ray};
+  const rayAt=(e:PointerEvent)=>rayXY(e.clientX,e.clientY);
+  const hitAt=(x:number,y:number)=>{rayXY(x,y);return ray.intersectObjects(group.children.filter(m=>m.visible),false).find(hit=>renderer.clippingPlanes.every(p=>p.distanceToPoint(hit.point)>=-1e-6))};
+  // Bắt sự kiện ở pha bắt giữ của cửa sổ để quyết định trước bộ điều khiển xoay.
+  addEventListener('pointerdown',e=>{
+    if(!onCanvas(e))return;
+    const p=sample(e);
+    if(gestures.down(p).reject)return block(e);
+    stopLong();syncControls();
+    if(cad.active&&gestures.count===1&&gizmoPointer===null&&cad.gizmoDown(rayAt(e))){gizmoPointer=e.pointerId;syncControls();return block(e)}
+    if(cad.active&&gestures.count===1&&!box&&(boxMode||p.kind==='pen')){box={id:e.pointerId,x:e.clientX,y:e.clientY};syncControls();return block(e)}
+    if(cad.active&&gestures.count===1)longTimer=setTimeout(()=>{
+      longTimer=null;const s=gestures.longPress(performance.now());
+      if(s){controls.enabled=false;cad.context(hitAt(s.x,s.y),s.x,s.y);syncControls()}
+    },LONG_MS);
+  },true);
+  addEventListener('pointermove',e=>{
+    if(!onCanvas(e)&&gizmoPointer!==e.pointerId&&box?.id!==e.pointerId)return;
+    const r=gestures.move(sample(e));
+    if(r.reject)return block(e);
+    if(r.moved)stopLong();
+    if(gizmoPointer===e.pointerId){cad.gizmoMove(rayAt(e));return block(e)}
+    if(box&&e.pointerId===box.id){drawBox(e.clientX,e.clientY);return block(e)}
+  },true);
+  function release(e:PointerEvent,cancelled:boolean){
+    stopLong();
+    if(gizmoPointer===e.pointerId){gestures.cancel(e.pointerId);gizmoPointer=null;cad.gizmoUp();syncControls();return block(e)}
     if(box&&e.pointerId===box.id){
       const start=box;box=null;frameBox.style.display='none';
-      if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>8)cad.boxSelect({x0:start.x,y0:start.y,x1:e.clientX,y1:e.clientY},v=>{const p=v.project(camera);return [(p.x+1)/2*innerWidth,(1-p.y)/2*innerHeight]});
-      else{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);cad.pick(ray.intersectObjects(group.children.filter(m=>m.visible),false)[0])}
-      return;
+      const r=cancelled?(gestures.cancel(e.pointerId),null):gestures.up(sample(e));syncControls();
+      if(!r||r.reject)return block(e);
+      if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>8)cad.boxSelect({x0:start.x,y0:start.y,x1:e.clientX,y1:e.clientY},v=>{const q=v.project(camera);return [(q.x+1)/2*innerWidth,(1-q.y)/2*innerHeight]});
+      else if(r.gesture==='doubleTap')cad.pickBody(hitAt(e.clientX,e.clientY));
+      else cad.pick(hitAt(e.clientX,e.clientY));
+      return block(e);
     }
-    const down = pointers.get(e.pointerId); const single = pointers.size === 1 && !multiTouch;
-    pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false;
-    if (!down || !single || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
-    ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
-    if(cad.active)return cad.pick(ray.intersectObjects(group.children.filter(m=>m.visible),false).find(hit=>renderer.clippingPlanes.every(p=>p.distanceToPoint(hit.point)>=-1e-6)));
+    if(cancelled){gestures.cancel(e.pointerId);syncControls();return}
+    const r=gestures.up(sample(e));syncControls();
+    if(r.reject){if(!r.passThrough)block(e);return}
+    if(r.gesture==='none'||(penOnly&&r.kind==='touch'))return;
+    if(cad.active){if(r.gesture==='doubleTap')cad.pickBody(hitAt(e.clientX,e.clientY));else cad.pick(hitAt(e.clientX,e.clientY));return}
+    rayXY(e.clientX,e.clientY);
     send({ type: 'select', id: ray.intersectObjects(group.children, false)[0]?.object.userData.id ?? null });
+  }
+  addEventListener('pointerup',e=>{if(onCanvas(e)||gizmoPointer===e.pointerId||box?.id===e.pointerId||gestures.isRejected(e.pointerId))release(e,false)},true);
+  addEventListener('pointercancel',e=>release(e,true),true);
+  // Phím tắt: bỏ qua khi đang gõ trong ô nhập của trang.
+  addEventListener('keydown',e=>{
+    const t=e.target as HTMLElement|null,typing=!!t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    const action=shortcutOf({key:e.key,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey,alt:e.altKey,typing});
+    if(action){e.preventDefault();send({type:'shortcut',action})}
   });
-  renderer.domElement.addEventListener('pointercancel', e => { if(gizmoPointer===e.pointerId){gizmoPointer=null;cad.gizmoUp();controls.enabled=!boxMode} pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
-  function fitView(view:string){
-        const bounds = new THREE.Box3().setFromObject(group);
+  // Phóng vừa: theo các khối nêu tên nếu có (bỏ qua khối ở xa), không thì cả cảnh.
+  function fitView(view:string,ids?:string[]){
+        let bounds = ids?.length?cad.boundsOf(ids):new THREE.Box3();
+        if(bounds.isEmpty())bounds=new THREE.Box3().setFromObject(group);
         const sphere = bounds.getBoundingSphere(new THREE.Sphere());
         if (!bounds.isEmpty()) controls.target.copy(sphere.center);
         const angle = Math.min(perspective.fov * Math.PI / 360, Math.atan(Math.tan(perspective.fov * Math.PI / 360) * perspective.aspect));
         const distance = Math.max(bounds.isEmpty()?240:1, Math.max(0, sphere.radius) / Math.sin(angle) * 1.45);
         if(camera===ortho){ortho.zoom=1;resizeOrtho(distance)}
-        const vector = viewDirection(view);
+        // 'keep': giữ hướng nhìn hiện tại, chỉ dời và đổi khoảng cách.
+        const vector = view==='keep'?camera.position.clone().sub(controls.target).normalize():viewDirection(view);
+        if(view==='keep'&&bounds.isEmpty()===false)controls.target.copy(bounds.getBoundingSphere(new THREE.Sphere()).center);
         camera.position.copy(controls.target).addScaledVector(vector, distance); controls.update(); requestRender();
   }
   let sequence = -1;
@@ -150,7 +193,7 @@ try {
         requestRender();
       }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
-      if(msg.type==='cadBoxMode'){boxMode=!!msg.enabled;controls.enabled=!boxMode;box=null;frameBox.style.display='none'}
+      if(msg.type==='cadBoxMode'){boxMode=!!msg.enabled;box=null;frameBox.style.display='none';syncControls()}
       // Chụp ảnh thu nhỏ của dự án: vẽ ngay rồi đọc lại trong cùng lượt, không cần giữ bộ đệm vẽ.
       if(msg.type==='thumbnail'&&!lost){
         if(frame!==null){cancelAnimationFrame(frame);frame=null}
@@ -163,7 +206,19 @@ try {
       if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
       if (msg.type === 'view') {
-        fitView(msg.view);
+        fitView(msg.view,Array.isArray(msg.ids)?msg.ids.filter((v:unknown)=>typeof v==='string'):undefined);
+      }
+      if(msg.type==='inputPrefs')penOnly=!!msg.penOnly;
+      // Lưu và gọi lại góc nhìn: vị trí, điểm nhìn, độ phóng và phép chiếu.
+      if(msg.type==='cameraGet')send({type:'camera',token:msg.token,state:{position:camera.position.toArray(),target:controls.target.toArray(),zoom:camera===ortho?ortho.zoom:1,flat:camera===ortho}});
+      if(msg.type==='cameraSet'&&msg.state){
+        const st=msg.state,ok=(a:unknown)=>Array.isArray(a)&&a.length===3&&a.every(n=>Number.isFinite(n));
+        if(ok(st.position)&&ok(st.target)){
+          if((camera===ortho)!==!!st.flat)projection(!!st.flat);
+          controls.target.fromArray(st.target);camera.position.fromArray(st.position);
+          if(camera===ortho){resizeOrtho(camera.position.distanceTo(controls.target));ortho.zoom=Number.isFinite(st.zoom)&&st.zoom>0?st.zoom:1;ortho.updateProjectionMatrix()}
+          controls.update();requestRender();
+        }
       }
     } catch { send({ type: 'error', message: 'Không thể xử lý dữ liệu mô hình.' }); }
   }

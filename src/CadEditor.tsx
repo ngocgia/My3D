@@ -27,7 +27,9 @@ import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX
 import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
-import {emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
+import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
+import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
+import {addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
 const library=new ProjectLibrary(AsyncStorage);
@@ -86,6 +88,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  // Chọn nhiều khối (vùng quét hoặc chạm lần lượt) và bộ lọc loại hình học khi chạm.
  const [many,setMany]=useState<string[]>([]);
  const [boxMode,setBoxMode]=useState(false);
+ // Giao diện: tay thuận, chọn bằng bút, ẩn toàn bộ thanh công cụ, trình đơn nhấn giữ.
+ const [prefs,setPrefs]=useState<UiPrefs>(defaultUiPrefs);
+ const [bare,setBare]=useState(false);
+ const [menu,setMenu]=useState<{id:string|null;pick?:PickInfo;x:number;y:number}|null>(null);
+ const viewToken=useRef('');
+ useEffect(()=>{loadUiPrefs(AsyncStorage).then(setPrefs)},[]);
+ function changePrefs(next:UiPrefs){setPrefs(next);saveUiPrefs(AsyncStorage,next).catch(()=>Alert.alert('Không lưu được thiết lập giao diện'))}
  const [pickFilter,setPickFilter]=useState<PickFilter>('all');
  useEffect(()=>{post({type:'cadFilter',mode:pickFilter})},[pickFilter]);
  useEffect(()=>{post({type:'cadBoxMode',enabled:boxMode})},[boxMode]);
@@ -135,7 +144,17 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            if(p?.point)captured(p.point);else Alert.alert('Hãy chạm gần một đỉnh của khối.');break;
          }
          if(many.length||boxMode){if(m.id)setMany(ids=>toggleSelection(ids,m.id));select('');setPick(undefined);break}
+         if(m.whole){select(m.id??'');setPick(undefined);setTab(-1);break}
          select(m.id??'');setPick(m.pick);setTab(m.pick?2:-1);break;
+       case 'cadContext':if(!busy&&!capture&&Number.isFinite(m.x)&&Number.isFinite(m.y))setMenu({id:typeof m.id==='string'?m.id:null,pick:m.pick,x:m.x,y:m.y});break;
+       case 'shortcut':runShortcut(m.action);break;
+       case 'camera':
+         if(m.token===viewToken.current&&m.state){
+           viewToken.current='';
+           const n=(items.views?.length??0)+1;
+           itemsTask(st=>addView(st,{id:'v'+Date.now(),name:'Góc nhìn '+n,position:m.state.position,target:m.state.target,zoom:m.state.zoom,flat:!!m.state.flat}));
+         }
+         break;
        case 'cadBoxSelect':if(Array.isArray(m.ids)){setMany(m.ids.filter((id:unknown)=>typeof id==='string'));select('');setPick(undefined)}break;
        case 'cadBuilt':{
          const next=pending.current;if(!next)return;
@@ -505,12 +524,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  useEffect(()=>{
    const sub=BackHandler.addEventListener('hardwareBackPress',()=>{
+     if(menu){setMenu(null);return true}
+     if(bare){setBare(false);return true}
      if(tab>=0){setTab(-1);return true}
      if(selected){select('');setPick(undefined);return true}
      return false;
    });
    return ()=>sub.remove();
- },[tab,selected]);
+ },[tab,selected,menu,bare]);
  function action(icon:IconName,label:string,run:()=>void,active=false,disabled=false,caption=false){
    return <Pressable key={icon} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected:active,disabled}} disabled={disabled}
      onPress={run} style={({pressed})=>[s.action,caption&&s.caption,active&&s.chosen,pressed&&s.pressed,disabled&&{opacity:.3}]}>
@@ -519,11 +540,40 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    </Pressable>
  }
  const view=(view:string)=>{post({type:'view',view});setTab(-1)};
+ // Phóng vừa riêng các vật đang chọn (nhiều khối, hoặc khối đang chọn), giữ hướng nhìn.
+ const focusIds=many.length?many:selected?[selected]:[];
+ const fitSelected=()=>post({type:'view',view:'keep',ids:focusIds});
+ const saveView=()=>{viewToken.current='t'+Date.now();post({type:'cameraGet',token:viewToken.current})};
+ function removeBodies(ids:string[]){
+   const free=ids.filter(id=>!isLocked(items,id)&&bodies.some(b=>b.bodyId===id));
+   if(!free.length)return;
+   appendAll(free.map((id,i)=>({id:'d'+Date.now()+'-'+i,type:'delete' as const,bodyId:id,name:'Xóa '+(bodies.find(b=>b.bodyId===id)?.name??'khối')})));
+   setMany([]);
+ }
+ function runShortcut(a:Shortcut){
+   if(busy||lost||libraryEntries!==undefined)return;
+   if(a==='undo'){if(steps.length&&!sketch)undo();return}
+   if(a==='redo'){if(future.length&&!sketch)redo();return}
+   if(a==='toggleUi'){setBare(b=>!b);return}
+   if(a==='fitAll'){post({type:'view',view:'keep'});return}
+   if(a==='fit'){fitSelected();return}
+   if(a==='delete'){if(!sketch&&tab!==3)removeBodies(focusIds);return}
+   // Esc: hủy chọn điểm, đóng bảng, bỏ chọn nhiều, rồi bỏ chọn.
+   if(menu){setMenu(null);return}
+   if(capture){endCapture();return}
+   if(bare){setBare(false);return}
+   if(tab>=0){if(tab===3)resetXform();setTab(-1);return}
+   if(many.length){setMany([]);return}
+   if(selected){select('');setPick(undefined)}
+ }
  const undo=()=>build(steps.slice(0,-1),[...future,steps.at(-1)!]);
  const redo=()=>build([...steps,future.at(-1)!],future.slice(0,-1));
  const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
  const panelWidth=Math.min(316,width-(sketch?24:104));
- const right=tab===4||tab===7||tab===8||sketch;
+ // Người thuận tay trái: thanh công cụ chính sang phải, bảng phụ sang trái.
+ const side=sides(prefs),flipped=prefs.handed==='left';
+ const right=(tab===4||tab===7||tab===8||sketch)!==flipped;
+ useEffect(()=>{post({type:'inputPrefs',penOnly:prefs.penOnly})},[prefs.penOnly]);
  return <View style={{flex:1,backgroundColor:'#f3f5f7'}}>
  <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:'#f3f5f7'}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
  {sketch&&<SketchPad points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
@@ -532,6 +582,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    onFreehand={freehand&&!drawingPath?raw=>{const rec=recognize(raw);if(rec)setSuggestion({rec,raw})}:undefined}
    highlight={editTool==='region'||chosenRegions.length?chosenRegions.flatMap(r=>[r.outer,...(r.holes??[])]):undefined}
    tapTool={editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
+ {bare&&<Pressable accessibilityRole="button" accessibilityLabel="Hiện giao diện" onPress={()=>setBare(false)} style={[s.float,s.horizontal,{position:'absolute',top:14,[side.extra]:14,paddingHorizontal:12,paddingVertical:8,opacity:.82}]}>
+   <Icon name="fit" size={18} color={blue}/><Text style={[s.text,{marginLeft:6}]}>Hiện giao diện</Text></Pressable>}
+ {!bare&&<>
  <View pointerEvents="box-none" style={s.top}>
    <View style={[s.float,s.horizontal,{maxWidth:width*.4}]}>
      <Pressable accessibilityRole="button" accessibilityLabel="Dự án" onPress={()=>open(6)} style={s.project}>
@@ -568,18 +621,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    {btn(boxMode?'Xong':'Chọn vùng',()=>setBoxMode(!boxMode),boxMode)}
  </View>}
  {cut.enabled&&<View style={{position:'absolute',top:many.length||boxMode?128:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
- <View pointerEvents="box-none" style={{position:'absolute',left:12,top:74,bottom:80,justifyContent:'center'}}>
+ <View pointerEvents="box-none" style={{position:'absolute',[side.tools]:12,top:74,bottom:80,justifyContent:'center'}}>
    <View style={[s.float,{maxHeight:'100%',padding:4}]}>
      <ScrollView showsVerticalScrollIndicator={false} style={{flexGrow:0}}>
      {tools.map(([icon,n])=>action(icon,tabs[n],()=>open(n),tab===n,false,true))}
      </ScrollView>
    </View>
  </View>
- <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,left:12}]}>
+ <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,[side.tools]:12}]}>
    {action('items','Vật thể',()=>open(5),tab===5)}
    {action('ruler','Đo lường',()=>open(9),tab===9)}
  </View>
- <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,right:12}]}>
+ <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,[side.extra]:12}]}>
    {action('fit','Góc nhìn',()=>open(8),tab===8)}
    <Pressable accessibilityLabel="Bật hoặc tắt lưới" onPress={()=>{post({type:'grid',visible:!grid});toggleGrid(!grid)}} style={s.project}>
      <Icon name="grid" size={20} color={grid?blue:'#6d7d8d'}/><Text style={s.text}>mm</Text>
@@ -593,7 +646,38 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
        current?<Text numberOfLines={1} style={s.text}>{current.name}    ·    {fmt(current.volumeMm3)} mm³    ·    {fmt(current.surfaceAreaMm2)} mm²</Text>:
        <Text style={s.small}>Chọn Phác thảo hoặc Thêm để bắt đầu</Text>}
    </View>}
- {panel&&<View key={tab} style={[s.float,s.panel,{width:panelWidth,maxHeight:Math.max(140,height-210)},right?{right:12}:{left:tab===6?12:93},tab===5||tab===9||tab===8?{bottom:74}:{top:74}]}>
+ </>}
+ {menu&&<Modal transparent animationType="fade" onRequestClose={()=>setMenu(null)}>
+   <Pressable accessibilityLabel="Đóng trình đơn" style={{flex:1}} onPress={()=>setMenu(null)}>
+     <View style={[s.float,{position:'absolute',padding:6,width:236,left:Math.max(8,Math.min(menu.x,width-244)),top:Math.max(8,Math.min(menu.y,height-360))}]}>
+       {(()=>{
+         const id=menu.id,body=id?bodies.find(b=>b.bodyId===id):undefined,locked=id?isLocked(items,id):false,plane=menu.pick?.plane;
+         const run=(f:()=>void)=>()=>{setMenu(null);f()};
+         const entries:[string,()=>void,boolean?][]=body?[
+           ['Chọn cả khối',()=>{select(body.bodyId);setPick(undefined);setTab(-1)}],
+           ['Phóng vừa vật này',()=>post({type:'view',view:'keep',ids:[body.bodyId]})],
+           ...(plane&&menu.pick?[['Phác thảo trên mặt này',()=>setSketchPlane(plane,true)],['Kéo mặt này',()=>{select(body.bodyId);setPick(menu.pick);setTab(2)}]] as [string,()=>void][]:[]),
+           ['Dịch, xoay, tỷ lệ',()=>{select(body.bodyId);setPick(undefined);setTab(3)},locked],
+           ['Ẩn',()=>itemsTask(st=>setBodyHidden(st,body.bodyId,true))],
+           [locked?'Mở khóa':'Khóa',()=>itemsTask(st=>setBodyLocked(st,body.bodyId,!locked))],
+           ['Xóa',()=>removeBodies([body.bodyId]),locked],
+         ]:[
+           ['Phóng vừa tất cả',()=>post({type:'view',view:'keep'}),!bodies.length],
+           ['Lưu góc nhìn này',saveView],
+           ['Hiện mọi khối',()=>itemsTask(st=>hidden.reduce((x,h)=>showBody(x,h),st)),!hidden.length],
+           ['Ẩn giao diện',()=>setBare(true)],
+         ];
+         return <>
+           {body&&<Text numberOfLines={1} style={[s.title,{paddingHorizontal:8,paddingVertical:4}]}>{body.name}</Text>}
+           {entries.map(([label,f,off])=><Pressable key={label} accessibilityRole="menuitem" accessibilityState={{disabled:!!off}} disabled={!!off} onPress={run(f)} style={({pressed})=>[{paddingHorizontal:10,paddingVertical:10,borderRadius:8},pressed&&s.pressed,off&&{opacity:.35}]}>
+             <Text style={[s.text,label==='Xóa'&&{color:'#c23a3a'}]}>{label}</Text></Pressable>)}
+           <Pressable accessibilityRole="menuitem" onPress={()=>setMenu(null)} style={{paddingHorizontal:10,paddingVertical:10}}><Text style={s.small}>Hủy</Text></Pressable>
+         </>;
+       })()}
+     </View>
+   </Pressable>
+ </Modal>}
+ {panel&&!bare&&<View key={tab} style={[s.float,s.panel,{width:panelWidth,maxHeight:Math.max(140,height-210)},{[right?'right':'left']:(right===flipped)&&tab!==6&&!sketch?93:12},tab===5||tab===9||tab===8?{bottom:74}:{top:74}]}>
    <View style={s.panelHeader}>
      <Text style={s.title}>{tabs[tab]}</Text>
      {action('close',sketch?'Ẩn thông số':'Đóng',()=>sketch?showSketchPanel(false):setTab(-1))}
@@ -816,6 +900,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {tab===8&&<>
  <View style={s.row}>{[false,true].map(v=>btn(v?'Trực giao':'Phối cảnh',()=>{setFlat(v);post({type:'projection',flat:v})},v===flat))}</View>
  <View style={s.row}>{Object.entries({iso:'Vừa khung',top:'Trên',front:'Trước',right:'Phải',left:'Trái',bottom:'Dưới',back:'Sau'}).map(([id,name])=>btn(name,()=>view(id)))}</View>
+ <View style={s.row}>{btn('Phóng vừa vật đang chọn',fitSelected,false,!focusIds.length)}{btn('Lưu góc nhìn này',saveView)}</View>
+ {(items.views?.length??0)>0&&<><Text style={s.title}>Góc nhìn đã lưu</Text>
+ {items.views!.map(v=><View key={v.id} style={s.row}>
+   {btn(v.name+(v.flat?' · trực giao':''),()=>{setFlat(v.flat);post({type:'cameraSet',state:v})})}
+   {btn('Xóa',()=>itemsTask(st=>removeView(st,v.id)))}
+ </View>)}</>}
+ <Text style={s.title}>Giao diện</Text>
+ <View style={s.row}>{btn('Thuận tay trái',()=>changePrefs({...prefs,handed:flipped?'right':'left'}),flipped)}
+ {btn('Chỉ chọn bằng bút',()=>changePrefs({...prefs,penOnly:!prefs.penOnly}),prefs.penOnly)}
+ {btn('Ẩn giao diện',()=>{setBare(true);setTab(-1)})}</View>
+ <Text style={s.small}>Bút: chạm để chọn, kéo để quét chọn vùng. Ngón tay: kéo để xoay, hai ngón để thu phóng. Khi bút đang tì, chạm của lòng bàn tay bị bỏ qua. Chạm hai lần chọn cả khối, nhấn giữ mở trình đơn.</Text>
+ <Text style={s.small}>Phím tắt (bàn phím ngoài, khi vùng vẽ đang nhận phím): {SHORTCUT_HELP.map(([k,d])=>k+' '+d.toLowerCase()).join(' · ')}.</Text>
  <Text style={s.title}>Mặt cắt xem trước</Text>
  <View style={s.row}>{['X','Y','Z'].map((a,i)=>btn(a,()=>{
    const b=current?.boundingBox;
