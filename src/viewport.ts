@@ -176,8 +176,8 @@ try {
     if(action){e.preventDefault();send({type:'shortcut',action})}
   });
   // Phóng vừa: theo các khối nêu tên nếu có (bỏ qua khối ở xa), không thì cả cảnh.
-  function fitView(view:string,ids?:string[]){
-        let bounds = ids?.length?cad.boundsOf(ids):new THREE.Box3();
+  function fitView(view:string,ids?:string[],guide?:string){
+        let bounds = guide?cad.guideBounds(guide):ids?.length?cad.boundsOf(ids):new THREE.Box3();
         if(bounds.isEmpty())bounds=new THREE.Box3().setFromObject(group);
         const sphere = bounds.getBoundingSphere(new THREE.Sphere());
         if (!bounds.isEmpty()) controls.target.copy(sphere.center);
@@ -220,7 +220,7 @@ try {
       if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
       if (msg.type === 'view') {
-        fitView(msg.view,Array.isArray(msg.ids)?msg.ids.filter((v:unknown)=>typeof v==='string'):undefined);
+        fitView(msg.view,Array.isArray(msg.ids)?msg.ids.filter((v:unknown)=>typeof v==='string'):undefined,msg.guide);
       }
       if(msg.type==='inputPrefs')penOnly=!!msg.penOnly;
       // Lưu và gọi lại góc nhìn: vị trí, điểm nhìn, độ phóng và phép chiếu.

@@ -6,6 +6,7 @@ import {anchorOf, elementAt, linePoints, pointOf, CONSTRAINT_SYMBOLS, type Sketc
 import {isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
 type Props = {
+  focusId?: string | null;
   points: Point[]; add: (point: Point) => void; kind: StrokeKind; params?: StrokeParams; path: boolean;
   draft: SketchDraft; selected: string | null; onSelect: (id: string | null) => void;
   onMove: (id: string, index: number, point: Point) => void;
@@ -33,7 +34,7 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
+export function SketchPad({focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
   const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
@@ -42,9 +43,22 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
   const [drag, setDrag] = useState<{id: string; index: number; at: Point} | null>(null);
   const start = useRef<{x: number; y: number} | null>(null);
   const [ink, setInk] = useState<Point[]>([]);
-  const unit = 28 / step;
-  const ox = width / 2, oy = height / 2;
-  const nx = Math.ceil(width / 56), ny = Math.ceil(height / 56);
+  // Cố định tâm trong lúc kéo để con trỏ và tọa độ trên lưới luôn trùng nhau.
+  const [focus] = useState(() => {
+    const stroke = draft.strokes.find(s => s.id === focusId);
+    if (!stroke) return null;
+    const pts = strokeVertices(stroke);
+    if (!pts.length) return null;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs)-x, h = Math.max(...ys)-y;
+    return { x:x+w/2, y:y+h/2, w, h };
+  });
+  const [fit,setFit] = useState(!!focus);
+  const unit = fit && focus ? Math.max(.00001,Math.min(28,width*.72/Math.max(1,focus.w),height*.72/Math.max(1,focus.h))) : 28 / step;
+  const pitch = step * unit * Math.max(1,Math.ceil(18/(step*unit)));
+  const ox = width / 2 - (focus?.x??0)*unit, oy = height / 2 + (focus?.y??0)*unit;
+  const gx = Math.round(-ox/pitch), gy = Math.round(-oy/pitch);
+  const nx = Math.ceil(width / (2*pitch))+1, ny = Math.ceil(height / (2*pitch))+1;
   function toMm(e: GestureResponderEvent) { return {x: (e.nativeEvent.locationX - ox) / unit, y: (oy - e.nativeEvent.locationY) / unit}; }
   function snap(cursor: {x: number; y: number}): Point {
     const sketch = createEmptySketch();
@@ -90,8 +104,8 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
       }}
       onResponderTerminate={() => { setDrag(null); setInk([]); start.current = null; }}>
       <View pointerEvents="none" style={{position: 'absolute', inset: 0}}>
-      {Array.from({length: 2 * nx + 1}, (_, i) => <View key={'v' + i} style={{position: 'absolute', height, width: 1, left: ox + 28 * (i - nx), backgroundColor: i === nx ? '#49b497' : '#d4dce6'}} />)}
-      {Array.from({length: 2 * ny + 1}, (_, i) => <View key={'h' + i} style={{position: 'absolute', width, height: 1, top: oy + 28 * (i - ny), backgroundColor: i === ny ? '#cc7272' : '#d4dce6'}} />)}
+      {Array.from({length: 2 * nx + 1}, (_, i) => <View key={'v' + i} style={{position: 'absolute', height, width: 1, left: ox + pitch * (i + gx), backgroundColor: i + gx === 0 ? '#49b497' : '#d4dce6'}} />)}
+      {Array.from({length: 2 * ny + 1}, (_, i) => <View key={'h' + i} style={{position: 'absolute', width, height: 1, top: oy + pitch * (i + gy), backgroundColor: i + gy === 0 ? '#cc7272' : '#d4dce6'}} />)}
       {shown.map(s => {
         const pts = strokeVertices(s), closed = isClosed(s), active = s.id === selected;
         const color = active ? '#0b6fe0' : s.construction ? '#9aa9b8' : '#33475c';
@@ -119,7 +133,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
     </View>
     <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10}}>
       <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : onFreehand ? 'Vẽ tay một nét • Nhấc tay để xem gợi ý nhận dạng' : tapTool ? tapTool.hint : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
-      {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => setStep(n)} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? '#006bd4' : '#52677b'}}>{n} mm</Text></Pressable>)}
+      {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => {setFit(false);setStep(n)}} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? '#006bd4' : '#52677b'}}>{n} mm</Text></Pressable>)}
     </View>
   </View>;
 }

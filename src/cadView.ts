@@ -29,24 +29,25 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   const guides=new THREE.Group();
   guides.rotation.x=-Math.PI/2;
   (group.parent??group).add(guides);
-  function showGuides(items:ConstructItem[]){
+  function showGuides(items:ConstructItem[],focus?:string){
     for(const child of [...guides.children]){guides.remove(child);dispose(child)}
     const size=Math.max(20,...bodies.map(b=>Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))));
     for(const item of items){
       if(item.hidden)continue;
+      const active=item.id===focus;
       if(item.kind==='axis'){
         const o=new THREE.Vector3(...item.axis.origin),d=new THREE.Vector3(...item.axis.direction).multiplyScalar(size);
         const g=new THREE.BufferGeometry().setFromPoints([o.clone().sub(d),o.clone().add(d)]);
-        const line=new THREE.Line(g,new THREE.LineDashedMaterial({color:0xf28b25,dashSize:size/18,gapSize:size/50,depthTest:false,depthWrite:false,transparent:true}));
-        line.computeLineDistances();line.renderOrder=4;guides.add(line);
+        const line=new THREE.Line(g,new THREE.LineDashedMaterial({color:active?0xe9276e:0xf28b25,dashSize:size/18,gapSize:size/50,depthTest:false,depthWrite:false,transparent:true}));
+        line.userData.guide=item.id;line.computeLineDistances();line.renderOrder=4;guides.add(line);
       }else{
         const p=item.plane,x=new THREE.Vector3(...p.xAxis),z=new THREE.Vector3(...p.normal);
         const g=new THREE.PlaneGeometry(size,size);
-        const face=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0x219dff,transparent:true,opacity:.15,side:THREE.DoubleSide,depthWrite:false}));
+        const face=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:active?0xe9276e:0x219dff,transparent:true,opacity:active?.32:.15,side:THREE.DoubleSide,depthWrite:false}));
         face.position.set(...p.origin);
         face.setRotationFromMatrix(new THREE.Matrix4().makeBasis(x,z.clone().cross(x),z));
         face.add(new THREE.LineSegments(new THREE.EdgesGeometry(g),new THREE.LineBasicMaterial({color:0x258ad6})));
-        guides.add(face);
+        face.userData.guide=item.id;guides.add(face);
       }
     }
     draw();
@@ -216,9 +217,14 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     send({type:'cadContext',id:b?bodyId:null,pick:result,x,y});
   }
   // Hộp bao (tọa độ cảnh) của các khối được nêu và đang hiện; rỗng khi không có khối nào.
+  function guideBounds(id:string){
+    const obj=guides.children.find(c=>c.userData.guide===id);
+    guides.updateMatrixWorld(true);
+    return obj?new THREE.Box3().setFromObject(obj):new THREE.Box3();
+  }
   function boundsOf(ids:string[]){
     const box=new THREE.Box3();
-    for(const id of ids){const m=meshes.get(id);if(m?.visible)box.expandByObject(m)}
+    for(const id of ids){const m=meshes.get(id);if(m)box.expandByObject(m)}
     return box;
   }
   async function receive(msg:any){
@@ -252,7 +258,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
         applyPreview();
       }
-      if(msg.type==='cadGuides')showGuides(msg.items);
+      if(msg.type==='cadGuides')showGuides(msg.items,msg.focus);
       if(msg.type==='cadLabels'){dimOn=!!msg.enabled;draw()}
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){
@@ -295,5 +301,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,drawLabels,pick,pickBody,context,boundsOf,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
+  return {receive,drawLabels,pick,pickBody,context,boundsOf,guideBounds,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }

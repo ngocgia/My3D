@@ -151,3 +151,31 @@ test('Tệp My3D giữ tên và trạng thái ẩn, xóa hình phụ không làm
     if(steps.length)near((await k.replay(doc.steps))[0].volumeMm3,40*Math.PI,1e-4);
   }
 });
+
+import {withParams} from '../src/historyOps.ts';
+import {advance,emptyHistory} from '../src/editHistory.ts';
+
+test('Hoàn tác và làm lại sau khi sửa hộp, đùn cắt xuyên và bo cạnh trên nhân CAD',async()=>{
+  const base = [box('a',[40,30,20]),disc('c',10,{mode:'subtract',target:'a',through:true}),
+    {id:'bo',type:'fillet',name:'Bo cạnh',bodyId:'a',index:0,value:1}];
+  const original = {steps:base};
+  const wider = {steps:[withParams(base[0],{width:50}),base[1],base[2]]};
+  const larger = {steps:[wider.steps[0],withParams(base[1],{'profile.d':15}),base[2]]};
+  const volume = async state => {
+    const text = serializeCadDocument({name:'Đế có lỗ',unit:'mm',steps:state.steps});
+    const parsed = parseMy3dFile(text);
+    assert.equal(parsed.ok,true);
+    const [b] = await k.replay(parsed.document.steps);
+    assert.equal(b.bodyId,'a');
+    assert.ok(b.faces.some(f=>f.surfaceType==='cylinder' && Math.abs(f.radiusMm-1)<1e-6));
+    return b.volumeMm3;
+  };
+  const a=await volume(original), b=await volume(wider), c=await volume(larger);
+  near(b-a,10*30*20,0.01);
+  near(b-c,20*Math.PI*(7.5**2-5**2),0.02);
+  let h=advance(advance(emptyHistory(),original,'edit'),wider,'edit');
+  near(await volume(h.past.at(-1)),b);
+  h=advance(h,larger,'undo');
+  near(await volume(h.past.at(-1)),a);
+  near(await volume(h.future.at(-1)),c);
+});
