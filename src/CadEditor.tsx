@@ -16,12 +16,16 @@ import * as DocumentPicker from 'expo-document-picker';
 import {BinaryReceiver,encodeBase64,TRANSFER_CHUNK_BYTES} from './kernel/transfer';
 import type {Step,Summary,PickInfo} from './kernel/replay';
 import {viewportHtml} from './viewportHtml';
+import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
 
 const key='my3d.cad.steps.1';
 const source={html:viewportHtml};
 const defaults={offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
 type Field=keyof typeof defaults;
-type Change={steps:Step[];future:Step[];save:boolean};
+type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[]};
+type Change={steps:Step[];future:Step[];save:boolean;opened?:Opened};
+// Bản CAD đang mở được giữ ở khóa này trước khi thay bằng tệp vừa mở.
+const backupKey=key+'.truoc-khi-mo';
 const labels={offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
 const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
@@ -61,11 +65,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{alive.current=true;return ()=>{alive.current=false}},[]);
  useEffect(()=>()=>loader.current?.cancel(),[]);
  useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden})},[selected,pick,bodies,hidden]);
- function build(next:Step[],redo:Step[]=[],save=true){
+ function build(next:Step[],redo:Step[]=[],save=true,opened?:Opened){
    if(pending.current)return;
-   if(JSON.stringify(next).length>900000){Alert.alert('Bản CAD vượt dung lượng lưu cục bộ. Hãy xuất tệp trước khi tạo bản mới.');lock(false);return}
+   if(JSON.stringify(next).length>MAX_LOCAL_CAD_CHARS){Alert.alert('Bản CAD vượt dung lượng lưu cục bộ. Hãy xuất tệp trước khi tạo bản mới.');lock(false);return}
    if(next.length>256){Alert.alert('Đã đạt giới hạn 256 bước');lock(false);return}
-   pending.current={steps:next,future:redo,save};lock(true);statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next});
+   pending.current={steps:next,future:redo,save,opened};lock(true);statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next});
  }
  function error(message:string,fatal=false){pending.current=null;transfer.current=null;lock(false);statusTo(message);fail(fatal);Alert.alert('My3D',message)}
  async function message(e:WebViewMessageEvent){
@@ -95,7 +99,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          if(tab===1&&op==='loft')setSections([]);
          init(false);
          if(next.save)await AsyncStorage.setItem(key,JSON.stringify(next.steps));
-         statusTo('Đã lưu bản CAD trên máy');lock(false);break;
+         statusTo('Đã lưu bản CAD trên máy');lock(false);
+         if(next.opened)await finishOpen(next.opened,list);
+         break;
        }
        case 'cadLost':case 'error':error(m.message,true);break;
        case 'cadError':
@@ -106,7 +112,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
              if(raw)await AsyncStorage.setItem(key+'.backup',raw);
              fail(false);build([]);
            }}]);
-         }else error(m.message);
+         }else error(pending.current?.opened?m.message+' Không mở tệp, bản CAD đang mở vẫn được giữ nguyên.':m.message);
          break;
        case 'drawingReady':setViews(m.views);lock(false);statusTo('Đã lập bản vẽ 2D');break;
        case 'fileStart':transfer.current={bytes:new BinaryReceiver(m.length),ext:m.format};break;
@@ -189,6 +195,54 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      for(let i=0;i<bytes.length;i+=TRANSFER_CHUNK_BYTES)chunks.push(encodeBase64(bytes.subarray(i,i+TRANSFER_CHUNK_BYTES)));
      append({...base,type:'import',name:result.assets[0].name,format,chunks});
    }catch{Alert.alert('Không nhập được tệp','Hãy chọn tệp STEP, STP, BREP nhị phân hoặc STL tối đa 512 KB.')}
+ }
+
+ // Xuất toàn bộ lịch sử CAD (kể cả dữ liệu nhập) thành tệp .my3d dựng lại được ngoại tuyến.
+ async function saveCadFile(){
+   try{
+     if(!await Sharing.isAvailableAsync())return Alert.alert('Chưa thể chia sẻ','Thiết bị không hỗ trợ bảng chia sẻ tệp.');
+     const text=serializeCadDocument({name:projectName,unit:'mm',steps,bodies});
+     const safe=projectName.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').replace(/[^A-Za-z0-9-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40)||'Thiet-ke';
+     const file=new File(Paths.cache,'My3D-'+safe+'-'+Date.now()+'.my3d');
+     file.write(text);
+     await Sharing.shareAsync(file.uri,{mimeType:'application/json',dialogTitle:'Lưu tệp My3D đầy đủ CAD'});
+     statusTo('Đã tạo tệp My3D gồm '+steps.length+' bước');
+   }catch(e){Alert.alert('Không lưu được tệp',e instanceof Error&&e.message?e.message:'Hãy kiểm tra dung lượng lưu trữ và thử lại.')}
+ }
+ // Kiểm tra toàn bộ tệp trước khi dựng. Bản đang mở chỉ bị thay sau khi dựng thành công.
+ async function openCadFile(){
+   try{
+     const result=await DocumentPicker.getDocumentAsync({type:'*/*',copyToCacheDirectory:false,multiple:false});
+     if(result.canceled)return;
+     const file=new File(result.assets[0].uri);
+     if(!Number.isFinite(file.size)||file.size<=0||file.size>MAX_CAD_FILE_BYTES)return Alert.alert('Không mở được tệp','Tệp rỗng hoặc vượt giới hạn 32 MB.');
+     const opened=parseMy3dFile(await file.text(),file.size);
+     if(!opened.ok)return Alert.alert('Không mở được tệp',opened.error+' Bản CAD đang mở vẫn được giữ nguyên.');
+     const doc=opened.document;
+     Alert.alert('Mở “'+doc.name+'”?',(opened.kind==='basic'?'Tệp cơ bản sẽ được chuyển thành ':'')+doc.steps.length+' bước CAD. Bản hiện tại được giữ làm bản sao lưu để khôi phục.',[{text:'Hủy'},{text:'Mở tệp',onPress:async()=>{
+       try{await AsyncStorage.setItem(backupKey,JSON.stringify({name:projectName,steps}));setBackup(true)}
+       catch{return Alert.alert('Không sao lưu được bản hiện tại','Chưa mở tệp để tránh mất dữ liệu. Hãy giải phóng bộ nhớ.')}
+       build(doc.steps,[],true,{name:doc.name,kind:opened.kind,expected:doc.bodies});
+     }}]);
+   }catch{Alert.alert('Không mở được tệp','Không đọc được tệp đã chọn. Bản CAD đang mở vẫn được giữ nguyên.')}
+ }
+ async function finishOpen(opened:Opened,list:Summary[]){
+   rename(opened.name);
+   await AsyncStorage.setItem(key+'.name',opened.name).catch(()=>{});
+   const issues=opened.expected?compareBodies(opened.expected,list):[];
+   statusTo('Đã mở '+opened.name);
+   Alert.alert(issues.length?'Đã mở, có khác biệt':'Đã mở tệp',issues.length?issues.slice(0,4).join('\n'):opened.expected?'Dựng lại khớp '+list.length+' khối với bản đã lưu.':'Đã dựng '+list.length+' khối.');
+ }
+ const [backup,setBackup]=useState(false);
+ useEffect(()=>{AsyncStorage.getItem(backupKey).then(v=>setBackup(!!v)).catch(()=>{})},[]);
+ async function restoreBackup(){
+   try{
+     const raw=await AsyncStorage.getItem(backupKey);
+     const saved=raw&&JSON.parse(raw);
+     const opened=saved&&parseMy3dFile(JSON.stringify({format:'my3d-cad',version:1,unit:'mm',name:saved.name||'Thiết kế của tôi',steps:saved.steps}));
+     if(!opened||!opened.ok)throw Error();
+     Alert.alert('Khôi phục bản trước khi mở tệp?','Bản hiện tại sẽ được thay. Hãy lưu tệp trước nếu cần giữ.',[{text:'Hủy'},{text:'Khôi phục',onPress:()=>build(opened.document.steps,[],true,{name:opened.document.name,kind:'cad'})}]);
+   }catch{Alert.alert('Không có bản sao lưu hợp lệ')}
  }
 
  const [grid,toggleGrid]=useState(true);
@@ -407,6 +461,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }}/>
  <Text style={s.small}>{status}</Text>
  <Pressable style={s.button} disabled={busy&&!initial} onPress={close}><Text style={s.text}>Mở chế độ cơ bản</Text></Pressable>
+ <Text style={s.title}>Tệp My3D đầy đủ CAD</Text>
+ <View style={s.row}>{btn('Lưu tệp My3D',()=>void saveCadFile(),true,!steps.length)}{btn('Mở tệp My3D',()=>void openCadFile())}</View>
+ {backup&&btn('Khôi phục bản trước khi mở tệp',()=>void restoreBackup())}
+ <Text style={s.small}>Tệp lưu tên, đơn vị mm, toàn bộ bước lịch sử và dữ liệu nhập để dựng lại ngoại tuyến. Tệp hỏng không làm thay đổi bản đang mở.</Text>
  <Text style={s.small}>Bản CAD tự lưu riêng. Thay bản này sẽ xóa lịch sử CAD hiện tại. Hãy xuất tệp trước.</Text>
  {[false,true].map(empty=>{
  const name=empty?'Tạo bản CAD trống':'Chép từ bản cơ bản';return btn(name,()=>Alert.alert(name,'Thay toàn bộ bản CAD hiện tại?',[{text:'Hủy'},{text:'Thay bản',onPress:()=>build(empty?[]:imported())}]),false,!empty&&project.solids.length>128)
