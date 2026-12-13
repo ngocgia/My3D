@@ -111,7 +111,14 @@ function bodyIds(v: unknown): string[] {
 }
 
 // Chuẩn hóa một bước: chỉ giữ các trường bộ dựng hình sử dụng, loại bỏ trường lạ.
+// Giữ cờ tạm tắt và điểm dừng.
 export function sanitizeStep(raw: unknown): Step {
+  const step = sanitizeStepBody(raw), s = raw as Record<string, unknown>;
+  if (s.suppressed === true) step.suppressed = true;
+  if (s.stop === true) step.stop = true;
+  return step;
+}
+function sanitizeStepBody(raw: unknown): Step {
   if (!isObject(raw)) fail('Bước lịch sử không hợp lệ.');
   const s = raw as Record<string, unknown>;
   const head = { id: id(s.id, 'Mã bước'), name: text(s.name, 'Tên bước') };

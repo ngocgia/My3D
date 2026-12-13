@@ -27,6 +27,7 @@ import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX
 import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
+import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
@@ -292,13 +293,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  function appendAll(list:Step[]){
    const locked=list.flatMap(step=>lockedTargets(items,step));
    if(locked.length)return Alert.alert('Vật thể đang khóa','Mở khóa trước khi xóa hoặc sửa: '+bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', '));
-   setMany([]);build([...steps,...list]);
+   setMany([]);build(list.reduce(insertAtStop,steps));
  }
  function append(step:Step){
    const locked=lockedTargets(items,step);
    if(locked.length)return Alert.alert('Vật thể đang khóa',bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', ')+' đang khóa. Mở khóa trong mục Vật thể để sửa, dịch hoặc xóa.');
    if(JSON.stringify(step,(_,v)=>{if(typeof v==='number'&&(!Number.isFinite(v)||Math.abs(v)>100000))return 'INVALID';return v}).includes('"INVALID"'))return Alert.alert('Hãy nhập số hợp lệ trong khoảng ±100.000.');
-   build([...steps,step]);
+   build(insertAtStop(steps,step));
  }
  const kinds={box:'Khối hộp',cylinder:'Khối trụ',sphere:'Khối cầu',cone:'Khối nón',torus:'Khối xuyến'};
  const [primitive,setPrimitive]=useState<keyof typeof kinds>('box');
@@ -571,8 +572,21 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(many.length){setMany([]);return}
    if(selected){select('');setPick(undefined)}
  }
- const undo=()=>build(steps.slice(0,-1),[...future,steps.at(-1)!]);
- const redo=()=>build([...steps,future.at(-1)!],future.slice(0,-1));
+ // Có điểm dừng thì hoàn tác và làm lại tại điểm dừng, không đụng các bước phía sau.
+ const stopAt=steps.findIndex(f=>f.stop);
+ const undo=()=>{
+   if(stopAt<0)return build(steps.slice(0,-1),[...future,steps.at(-1)!]);
+   const removed={...steps[stopAt],stop:undefined} as Step;delete removed.stop;
+   build(setStop(steps.filter((_,i)=>i!==stopAt),stopAt-1>=0?stopAt-1:null),[...future,removed]);
+ };
+ const redo=()=>build(insertAtStop(steps,future.at(-1)!),future.slice(0,-1));
+ // Lịch sử: bước đang chọn để sửa, giá trị đang nhập, lọc theo vật thể.
+ const [stepSel,setStepSel]=useState<string|null>(null);
+ const [paramDraft,setParamDraft]=useState<Record<string,string>|null>(null);
+ const [stepName,setStepName]=useState<string|null>(null);
+ const [onlyBody,setOnlyBody]=useState(false);
+ const history=React.useMemo(()=>activeSteps(steps),[steps]);
+ function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
  const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
  const panelWidth=Math.min(316,width-(sketch?24:104));
  // Người thuận tay trái: thanh công cụ chính sang phải, bảng phụ sang trái.
@@ -841,9 +855,59 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </>}
  {tab===4&&<>
  {!steps.length&&<Text style={s.small}>Chưa có thao tác nào trong bản CAD.</Text>}
- {steps.map((f,i)=><View key={f.id}>{btn((i+1)+' • '+f.name,()=>build(steps.slice(0,i+1),[...future,...steps.slice(i+1).reverse()]),i===steps.length-1)}</View>)}
- <Text style={s.small}>Chọn bước để quay lại. Dùng Làm lại để tiến tới bước kế tiếp.</Text>
- {steps.at(-1)?.type==='transform'&&<>{inputs('x','y','z')}{btn('Sửa độ dịch bước cuối',()=>{const f=steps.at(-1);if(f?.type==='transform'&&xyz.every(Number.isFinite))build([...steps.slice(0,-1),{...f,translationMm:xyz}])})}</>}
+ {selected&&steps.length>0&&<View style={s.row}>{btn(onlyBody?'Đang lọc theo '+(current?.name??'vật đang chọn'):'Chỉ bước của vật đang chọn',()=>setOnlyBody(!onlyBody),onlyBody)}</View>}
+ {(()=>{
+   const shown=onlyBody&&selected?new Set(relatedSteps(steps,selected)):null;
+   return steps.map((f,i)=>{
+     if(shown&&!shown.has(f.id))return null;
+     const after=history.stopIndex>=0&&i>history.stopIndex,skip=history.skipped.includes(f.id);
+     const tag=f.suppressed?' · tạm tắt':skip?' · bị bỏ qua':after?' · sau điểm dừng':'';
+     return <View key={f.id}>
+       {btn((i+1)+' • '+f.name+tag,()=>{setStepSel(stepSel===f.id?null:f.id);setParamDraft(null);setStepName(null)},stepSel===f.id)}
+       {f.stop&&<Text style={[s.small,{color:blue,fontWeight:'700'}]}>— Điểm dừng: các bước bên dưới chưa được dựng —</Text>}
+     </View>;
+   });
+ })()}
+ {(()=>{
+   const i=steps.findIndex(f=>f.id===stepSel),f=steps[i];
+   if(!f)return <Text style={s.small}>Chạm một bước để sửa thông số, đổi tên, tạm tắt, đặt điểm dừng, đổi thứ tự hoặc sao chép.</Text>;
+   const params=paramsOf(f);
+   return <>
+     <Text style={s.title}>{f.name}</Text>
+     {stepName!==null?<>
+       <TextInput style={s.input} accessibilityLabel="Tên bước" value={stepName} onChangeText={setStepName} maxLength={120}/>
+       <View style={s.row}>{btn('Lưu tên',()=>{historyTask(()=>renameStep(steps,f.id,stepName));setStepName(null)},true)}{btn('Hủy',()=>setStepName(null))}</View>
+     </>:paramDraft?<>
+       {params.map(q=><View key={q.path} style={{gap:4}}><Text style={s.small}>{q.label}</Text>
+         <TextInput style={s.input} accessibilityLabel={q.label} keyboardType="numeric" value={paramDraft[q.path]??''} onChangeText={t=>setParamDraft({...paramDraft,[q.path]:t})}/></View>)}
+       <View style={s.row}>{btn('Áp dụng',()=>{
+         try{
+           const vals=Object.fromEntries(Object.entries(paramDraft).map(([k,v])=>[k,Number(v.replace(',','.'))]));
+           const next=withParams(f,vals);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
+         }catch(e){Alert.alert('Thông số',e instanceof Error?e.message:'')}
+       },true)}{btn('Hủy',()=>setParamDraft(null))}</View>
+       <Text style={s.small}>Áp dụng sẽ dựng lại toàn bộ lịch sử. Bấm Hủy để giữ nguyên kết quả hiện tại.</Text>
+     </>:<>
+       <View style={s.row}>
+         {btn('Sửa thông số',()=>setParamDraft(Object.fromEntries(params.map(q=>[q.path,String(Number(q.value.toFixed(6)))]))),false,!params.length)}
+         {btn('Đổi tên',()=>setStepName(f.name))}
+         {btn(f.suppressed?'Bật lại':'Tạm tắt',()=>historyTask(()=>setSuppressed(steps,f.id,!f.suppressed)),!!f.suppressed)}
+       </View>
+       <View style={s.row}>
+         {btn(f.stop?'Bỏ điểm dừng':'Dừng sau bước này',()=>historyTask(()=>setStop(steps,f.stop?null:i)),!!f.stop,!f.stop&&i===steps.length-1)}
+         {btn('Lên',()=>historyTask(()=>moveStep(steps,i,-1)),false,i===0)}
+         {btn('Xuống',()=>historyTask(()=>moveStep(steps,i,1)),false,i===steps.length-1)}
+         {btn('Sao chép',()=>historyTask(()=>duplicateStep(steps,i,'c'+Date.now())))}
+         {btn('Xóa bước',()=>{
+           const deps=dependentsOf(steps,i);
+           if(deps.length)return Alert.alert('Không xóa được bước','Các bước sau đang dùng khối do bước này tạo: '+deps.join(', ')+'. Có thể Tạm tắt thay vì xóa.');
+           Alert.alert('Xóa bước "'+f.name+'"?','Bước sẽ bị gỡ khỏi lịch sử. Muốn giữ lại để dùng sau, hãy chọn Tạm tắt.',[{text:'Hủy'},{text:'Xóa',onPress:()=>{setStepSel(null);historyTask(()=>{const rest=steps.filter(x=>x.id!==f.id);return f.stop?setStop(rest,i-1>=0?i-1:null):rest})}}]);
+         })}
+       </View>
+       {!params.length&&<Text style={s.small}>Bước này không có thông số số để sửa.</Text>}
+     </>}
+   </>;
+ })()}
  </>}
  {tab===9&&<>
  {current?<><Text style={s.title}>{current.name}</Text>

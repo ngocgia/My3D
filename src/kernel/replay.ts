@@ -4,10 +4,13 @@ import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
 import {axes as planeAxes} from '../sketchPlane.ts';
 import {affine12,matrixOf} from '../transformMath.ts';
+import {activeSteps} from '../historyOps.ts';
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
-export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
+// suppressed: tạm tắt bước; stop: điểm dừng lịch sử, các bước sau nó chưa được dựng.
+export type StepFlags = {suppressed?:boolean; stop?:boolean};
+export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
   | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
@@ -15,7 +18,7 @@ export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'p
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
   | {id:string; name:string; type:'delete'; bodyId:string}
   // Biến đổi có tỷ lệ riêng từng trục: tỷ lệ quanh tâm, xoay X, Y, Z quanh tâm rồi dịch.
-  | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean; axisRotation?:{origin:[number,number,number];direction:[number,number,number];deg:number}};
+  | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean; axisRotation?:{origin:[number,number,number];direction:[number,number,number];deg:number}}) & StepFlags;
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
 export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
 
@@ -25,7 +28,7 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
   if(steps.length>256) throw Error('Vượt giới hạn lịch sử.');
   kernel.disposeAll();
   const bodies=new Map<string,TopologyMesh>(), names=new Map<string,string>();
-  for(const f of steps){
+  for(const f of activeSteps(steps).run){
     let result:TopologyMesh[];
     switch(f.type){
       case 'import': {
