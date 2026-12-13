@@ -13,7 +13,7 @@ export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'p
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
   | {id:string; name:string; type:'delete'; bodyId:string};
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
-export type PickInfo = {bodyId:string; edge:number; face:number; length:number; area:number};
+export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number};
 
 // Mỗi lần dựng bắt đầu từ trạng thái rỗng. Chỉ nối hoặc bỏ bước ở cuối,
 // để chỉ số mặt và cạnh luôn gắn với cùng chuỗi thao tác phía trước.

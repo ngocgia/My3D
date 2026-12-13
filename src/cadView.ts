@@ -6,11 +6,14 @@ import { KernelBridge } from './kernel/bridge';
 import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
 import type { replay, Step, PickInfo } from './kernel/replay';
+import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
 export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,dispose:(mesh:THREE.Object3D)=>void){
   let token='', receiver:BinaryReceiver|undefined, bodies:Bodies=[], committed:Step[]=[];
   let active=false;
+  // Bộ lọc chọn hiện tại và các khối đang được chọn nhiều.
+  let filter:PickFilter='all', many:string[]=[];
   const bridge=new KernelBridge(workerSource,message=>send({type:'cadLost',message}));
   const meshes=new Map<string,THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>>();
   function show(next:Bodies){
@@ -35,7 +38,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   }
   function highlight(id:string,pick?:PickInfo){
     for(const [key,m] of meshes){
-      m.material.color.set(key===id?'#69b4f5':'#a8b1bc');
+      m.material.color.set(key===id?'#69b4f5':many.includes(key)?'#8fc6f7':'#a8b1bc');
       while(m.children.length>1){const child=m.children[1];m.remove(child);dispose(child)}
       if(key!==id||!pick||pick.bodyId!==key)continue;
       const b=bodies.find(body=>body.bodyId===key)!;
@@ -46,6 +49,12 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         g.setIndex(m.geometry.index);
         g.setDrawRange(3*f.startTriangle,3*f.triangleCount);
         m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#2388eb',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
+      }
+      const vertex=pick.vertex!==undefined&&pick.vertex>=0?b.vertices[pick.vertex]:undefined;
+      if(vertex){
+        const size=Math.max(.4,Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))/80);
+        const dot=new THREE.Mesh(new THREE.SphereGeometry(size,16,12),new THREE.MeshBasicMaterial({color:'#ff9900',depthTest:false}));
+        dot.position.fromArray(vertex.position);dot.renderOrder=3;m.add(dot);
       }
       if(edge){
         const g=new LineGeometry().setPositions(edge.points);
@@ -59,19 +68,10 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     const bodyId=hit?.object.userData.id;
     const b=bodies.find(v=>v.bodyId===bodyId);
     if(!hit||!b){ send({type:'cadPick',id:null});return; }
-    const t=hit.faceIndex??-1;
-    const face=b.faces.findIndex(f=>t>=f.startTriangle&&t<f.startTriangle+f.triangleCount);
     const point=hit.object.worldToLocal(hit.point.clone());
-    const line=new THREE.Line3(),near=new THREE.Vector3();
-    let edge=-1,best=Infinity;
-    b.edges.forEach(({points:p},index)=>{
-      for(let i=3;i<p.length;i+=3){
-        line.start.fromArray(p,i-3);line.end.fromArray(p,i);
-        const d=line.closestPointToPoint(point,true,near).distanceToSquared(point);
-        if(d<best){best=d;edge=index}
-      }
-    });
-    send({type:'cadPick',id:bodyId,pick:{bodyId,face,edge,length:b.edges[edge]?.lengthMm,area:b.faces[face]?.areaMm2}});
+    const result=resolvePick(b,hit.faceIndex??-1,[point.x,point.y,point.z],filter);
+    if(!result){send({type:'cadPick',id:null});return}
+    send({type:'cadPick',id:bodyId,pick:filter==='body'?undefined:result});
   }
   async function receive(msg:any){
     try{
@@ -91,7 +91,9 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         show(next);committed=msg.steps;
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
       }
+      if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){
+        many=Array.isArray(msg.ids)?msg.ids:[];
         for(const [id,mesh] of meshes)mesh.visible=!msg.hidden?.includes(id);
         highlight(msg.id,msg.pick);
       }
@@ -114,5 +116,15 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
       }
     }catch(e){send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.'})}
   }
-  return {receive,pick,get active(){return active}};
+  // Chọn các khối hiển thị theo vùng quét; dùng 8 góc hộp bao chiếu lên màn hình.
+  function boxSelect(rect:ScreenRect,project:(v:THREE.Vector3)=>[number,number]){
+    const projected=[...meshes].filter(([,m])=>m.visible).map(([id,m])=>{
+      m.geometry.computeBoundingBox();const b=m.geometry.boundingBox!;m.updateMatrixWorld();
+      const points:[number,number][]=[];
+      for(const x of [b.min.x,b.max.x])for(const y of [b.min.y,b.max.y])for(const z of [b.min.z,b.max.z])points.push(project(m.localToWorld(new THREE.Vector3(x,y,z))));
+      return {id,points};
+    });
+    send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
+  }
+  return {receive,pick,boxSelect,get active(){return active}};
 }
