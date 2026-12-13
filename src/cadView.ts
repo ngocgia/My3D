@@ -8,6 +8,7 @@ import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } 
 import type { replay, Step, PickInfo } from './kernel/replay';
 import { projectPoints, sanitizePlane, XY } from './sketchPlane';
 import { createGizmo, createPushArrow } from './gizmo';
+import { avoidCircle, labelsFor, type DimLabel } from './dimLabels';
 import { matrixOf, type Xform } from './transformMath';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
@@ -101,7 +102,36 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     }
     draw();
   }
+  // Nhãn kích thước của vật đang chọn (bật tắt bằng cadLabels), vẽ bằng thẻ HTML nổi trên vùng vẽ.
+  let dimOn=true,dimSel:{bodyId:string;labels:DimLabel[]}|null=null;
+  const dimEls:HTMLDivElement[]=[];
+  function drawLabels(camera:THREE.Camera,w:number,h:number){
+    const m=dimSel&&meshes.get(dimSel.bodyId),list=dimOn&&m?.visible&&dimSel?dimSel.labels:[];
+    while(dimEls.length<list.length){
+      const el=document.createElement('div');
+      el.style.cssText='position:absolute;pointer-events:none;transform:translate(-50%,-50%);padding:3px 7px;border-radius:7px;font:600 12px sans-serif;white-space:nowrap;background:rgba(18,33,52,.82);color:#fff;display:none';
+      document.body.appendChild(el);dimEls.push(el);
+    }
+    // Vùng tròn của tay nắm trên màn hình: nhãn không được nằm trong đó.
+    const circles:{c:[number,number];r:number}[]=[];
+    for(const root of [gizmo.root,push.root])if(root.visible){
+      const at=root.getWorldPosition(new THREE.Vector3()),edge=at.clone().add(new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion).multiplyScalar(root.scale.x*1.25));
+      const a=at.project(camera),b=edge.project(camera);
+      circles.push({c:[(a.x+1)/2*w,(1-a.y)/2*h],r:Math.hypot((b.x-a.x)/2*w,(b.y-a.y)/2*h)+14});
+    }
+    dimEls.forEach((el,i)=>{
+      const label=list[i];
+      if(!label||!m){el.style.display='none';return}
+      const v=m.localToWorld(new THREE.Vector3(...label.at)).project(camera);
+      if(v.z>1||v.z<-1){el.style.display='none';return}
+      let p:[number,number]=[(v.x+1)/2*w,(1-v.y)/2*h];
+      for(const c of circles)p=avoidCircle(p,c.c,c.r);
+      el.textContent=label.text;el.style.left=p[0]+'px';el.style.top=p[1]+'px';el.style.display='block';
+    });
+  }
   function highlight(id:string,pick?:PickInfo){
+    const sel=bodies.find(v=>v.bodyId===id);
+    dimSel=sel&&!many.length?{bodyId:id,labels:labelsFor(sel,pick)}:null;
     for(const [key,m] of meshes){
       m.material.color.set(key===id?'#69b4f5':many.includes(key)?'#8fc6f7':'#a8b1bc');
       while(m.children.length>1){const child=m.children[1];m.remove(child);dispose(child)}
@@ -188,6 +218,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
         applyPreview();
       }
+      if(msg.type==='cadLabels'){dimOn=!!msg.enabled;draw()}
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){
         many=Array.isArray(msg.ids)?msg.ids:[];
@@ -229,5 +260,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,pick,pickBody,context,boundsOf,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
+  return {receive,drawLabels,pick,pickBody,context,boundsOf,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }

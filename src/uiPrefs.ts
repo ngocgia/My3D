@@ -1,7 +1,8 @@
-// Thiết lập giao diện lưu trên máy: bên đặt thanh công cụ (thuận tay trái) và cách dùng bút.
-export type UiPrefs = { handed: 'right' | 'left'; penOnly: boolean };
+// Thiết lập giao diện lưu trên máy: bên đặt thanh công cụ (thuận tay trái), cách dùng bút,
+// chủ đề sáng tối và nhãn kích thước.
+export type UiPrefs = { handed: 'right' | 'left'; penOnly: boolean; theme: 'light' | 'dark'; dims: boolean };
 export const UI_PREFS_KEY = 'my3d.uiPrefs';
-export const defaultUiPrefs = (): UiPrefs => ({ handed: 'right', penOnly: false });
+export const defaultUiPrefs = (): UiPrefs => ({ handed: 'right', penOnly: false, theme: 'light', dims: true });
 
 export function sanitizeUiPrefs(value: unknown): UiPrefs {
   const out = defaultUiPrefs();
@@ -9,6 +10,8 @@ export function sanitizeUiPrefs(value: unknown): UiPrefs {
   const v = value as Record<string, unknown>;
   if (v.handed === 'left') out.handed = 'left';
   if (v.penOnly === true) out.penOnly = true;
+  if (v.theme === 'dark') out.theme = 'dark';
+  if (v.dims === false) out.dims = false;
   return out;
 }
 

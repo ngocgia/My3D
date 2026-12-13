@@ -1,4 +1,4 @@
-import {createViewCube} from './viewCube';
+import {createViewCube,orbitOffset} from './viewCube';
 import {cadView} from './cadView';
 import {createGestureTracker,LONG_MS,type PointerSample} from './gestures';
 import {shortcutOf} from './shortcuts';
@@ -37,10 +37,22 @@ try {
   const light = new THREE.DirectionalLight(0xffffff, 3); light.position.set(70, 140, 90); scene.add(light);
   const grid = new THREE.GridHelper(1000, 100, 0x52657a, 0x26374a); scene.add(grid);
   const axes=new THREE.AxesHelper(65);scene.add(axes);
-  const cube=createViewCube(perspective,fitView);
+  const cube=createViewCube(perspective,fitView,(dx,dy)=>{
+    const o=camera.position.clone().sub(controls.target).toArray() as [number,number,number];
+    camera.position.copy(controls.target).add(new THREE.Vector3(...orbitOffset(o,dx,dy)));
+    camera.lookAt(controls.target);controls.update();requestRender();
+  });
   const plane=new THREE.GridHelper(4000,400,0xc1cad4,0xd6dde4);
   plane.material.transparent=true;plane.material.opacity=.72;
   plane.visible=false;scene.add(plane);
+  // Chủ đề sáng tối: đổi nền và tô lại lưới (mỗi đường lưới gồm 4 đỉnh, đường giữa dùng màu chính).
+  let sceneColor='#f3f5f7';
+  function applyTheme(bg:string,major:string,minor:string){
+    sceneColor=bg;if(plane.visible||!grid.visible)scene.background=new THREE.Color(bg);
+    const col=plane.geometry.getAttribute('color') as THREE.BufferAttribute,a=new THREE.Color(major),b=new THREE.Color(minor),lines=col.count/4;
+    for(let i=0;i<lines;i++){const c=i===Math.floor(lines/2)?a:b;for(let k=0;k<4;k++)col.setXYZ(4*i+k,c.r,c.g,c.b)}
+    col.needsUpdate=true;requestRender();
+  }
   const xLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2000,.02,0),new THREE.Vector3(2000,.02,0)]),new THREE.LineBasicMaterial({color:'#dd7376'}));
   const yLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,.02,-2000),new THREE.Vector3(0,.02,2000)]),new THREE.LineBasicMaterial({color:'#64aa85'}));
   plane.add(xLine,yLine);
@@ -59,6 +71,7 @@ try {
     renderer.render(scene, camera);
     if(camera===ortho)perspective.quaternion.copy(camera.quaternion);
     cube.draw();
+    cad.drawLabels(camera,innerWidth,innerHeight);
     if (moving) requestRender();
   }
   controls.addEventListener('change', requestRender);
@@ -182,7 +195,7 @@ try {
       const msg = JSON.parse(event.data);
       if (typeof msg.seq !== 'number' || msg.seq <= sequence) return; sequence = msg.seq;
       if(msg.type==='studio'){
-        scene.background=new THREE.Color('#f3f5f7');grid.visible=axes.visible=false;plane.visible=true;
+        scene.background=new THREE.Color(sceneColor);grid.visible=axes.visible=false;plane.visible=true;
         cube.show();controls.target.set(0,0,0);fitView('iso');
       }
       if(msg.type==='projection')projection(msg.flat);
@@ -193,6 +206,7 @@ try {
         requestRender();
       }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
+      if(msg.type==='theme'&&[msg.scene,msg.gridMajor,msg.gridMinor].every(v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)))applyTheme(msg.scene,msg.gridMajor,msg.gridMinor);
       if(msg.type==='cadBoxMode'){boxMode=!!msg.enabled;box=null;frameBox.style.display='none';syncControls()}
       // Chụp ảnh thu nhỏ của dự án: vẽ ngay rồi đọc lại trong cùng lượt, không cần giữ bộ đệm vẽ.
       if(msg.type==='thumbnail'&&!lost){
