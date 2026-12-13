@@ -1,5 +1,7 @@
 {
   "extends": "expo/tsconfig.base",
+  "include": ["App.tsx", "index.ts", "src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["node_modules", "android", "ios", ".android-sdk-work", ".gradle-build", "dist", "builds"],
   "compilerOptions": {
     "strict": true,
     "allowImportingTsExtensions": true

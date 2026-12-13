@@ -1,0 +1,370 @@
+import { OcctKernel, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
+import createOcctWasm from 'occt-wasm/dist/occt-wasm.js';
+import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D } from '../cad/kernelInterface.ts';
+import type { CadFeature, PlaneFrame, TopoRef, Vec3 } from '../cad/schema.ts';
+import type { ClosedProfile2D, Vec2 } from '../cad/sketch.ts';
+
+type Feature<T extends CadFeature['type']> = Extract<CadFeature, { type: T }>;
+type EntityKind = 'face' | 'edge' | 'vertex';
+type Binding = { handle: ShapeHandle; kind: EntityKind; index: number };
+type Body = { handle: ShapeHandle; revision: number; handles: Set<ShapeHandle>; entities: Map<string, Binding>; triangleCount: number };
+type Result = { id: string; handle: ShapeHandle };
+export interface OcctAdapterOptions {
+  wasm: ArrayBuffer;
+  createModule?: OcctModuleFactory;
+  maxBodies?: number;
+  maxTrianglesPerBody?: number;
+  maxTotalTriangles?: number;
+  maxHeapBytes?: number;
+  linearDeflectionMm?: number;
+  angularDeflectionRad?: number;
+}
+export type KernelErrorCode = "INVALID_INPUT" | "UNSUPPORTED" | "STALE_REFERENCE" | "MEMORY_LIMIT" | "GEOMETRY_FAILED" | "NOT_READY";
+export class KernelError extends Error {
+  readonly code: KernelErrorCode;
+  readonly detail?: string;
+  constructor(message: string, code: KernelErrorCode = "INVALID_INPUT", cause?: unknown) { super(message, { cause }); this.name = "KernelError"; this.code = code; this.detail = cause instanceof Error ? cause.message : undefined; }
+}
+const fail = (message: string, code: KernelErrorCode = "INVALID_INPUT"): never => { throw new KernelError(message, code); };
+const finite = (value: number, label: string) => { if (!Number.isFinite(value)) fail(`${label} phải là số hữu hạn.`); return value; };
+const positive = (value: number, label: string) => { finite(value, label); if (value <= 0 || value > 100000) fail(`${label} phải lớn hơn 0 và không quá 100.000 mm.`); return value; };
+const vector = (v: Vec3): Vec3 => { if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) fail('Véc-tơ tọa độ không hợp lệ.'); return [...v]; };
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (v: Vec3, scale: number): Vec3 => [v[0] * scale, v[1] * scale, v[2] * scale];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const normalize = (v: Vec3): Vec3 => { vector(v); const length = Math.hypot(...v); if (length < 1e-10) fail('Hướng phải có độ dài lớn hơn 0.'); return mul(v, 1 / length); };
+const occt = (v: Vec3): OcctVec3 => ({ x: v[0], y: v[1], z: v[2] });
+const tuple = (v: OcctVec3): Vec3 => [v.x, v.y, v.z];
+const radians = (deg: number) => finite(deg, 'Góc') * Math.PI / 180;
+
+// Mọi handle trung gian thuộc một phạm vi; chỉ những handle được commit mới được giữ lại.
+class Scope {
+  private readonly handles = new Set<ShapeHandle>();
+  private readonly kernel: OcctKernel;
+  constructor(kernel: OcctKernel) { this.kernel = kernel; }
+  own(handle: ShapeHandle) { this.handles.add(handle); return handle; }
+  keep(handle: ShapeHandle) { this.handles.delete(handle); }
+  close() { for (const handle of this.handles) this.kernel.release(handle); this.handles.clear(); }
+}
+
+export class OcctAdapter implements BrepKernel {
+  private kernel?: OcctKernel;
+  private initializing?: Promise<void>;
+  private wasm?: ArrayBuffer;
+  private readonly factory: OcctModuleFactory;
+  private readonly bodies = new Map<string, Body>();
+  private readonly revisions = new Map<string, number>();
+  private readonly limits: Required<Omit<OcctAdapterOptions, 'wasm' | 'createModule'>>;
+  private importSequence = 0;
+  readonly primitiveKinds = ['box', 'cylinder'] as const;
+  readonly profileBoundaryMode = 'polygonal' as const;
+  private warnings: string[] = [];
+
+  constructor(options: OcctAdapterOptions) {
+    this.wasm = options.wasm;
+    this.factory = options.createModule ?? createOcctWasm;
+    this.limits = { maxBodies: options.maxBodies ?? 128, maxTrianglesPerBody: options.maxTrianglesPerBody ?? 150000,
+      maxTotalTriangles: options.maxTotalTriangles ?? 300000, maxHeapBytes: options.maxHeapBytes ?? 256 * 1024 * 1024,
+      linearDeflectionMm: options.linearDeflectionMm ?? .15, angularDeflectionRad: options.angularDeflectionRad ?? .5 };
+    for (const value of Object.values(this.limits)) if (!Number.isFinite(value) || value <= 0) fail('Giới hạn tài nguyên CAD không hợp lệ.');
+  }
+
+  get capabilities(): BrepKernelCapabilities {
+    return { exactBrep: !!this.kernel, engineName: 'OpenCASCADE qua occt-wasm 5.27.0',
+      supportedFeatures: ['primitive', 'extrude', 'revolve', 'fillet', 'chamfer', 'shell', 'boolean', 'offsetFace', 'draft', 'transform', 'mirror', 'patternLinear', 'patternCircular', 'splitBody'],
+      supportedExports: ['step', 'stl', 'brep'], supportedImports: ['step', 'stl', 'brep'] };
+  }
+
+  initialize(): Promise<void> {
+    if (this.kernel) return Promise.resolve();
+    if (this.initializing) return this.initializing;
+    this.initializing = (async () => {
+      if (!this.wasm?.byteLength) fail('Chưa có dữ liệu WASM để khởi tạo nhân CAD.');
+      const kernel = await OcctKernel.init({ wasm: this.wasm, createModule: options => this.factory({ ...options, locateFile: () => 'occt-wasm.wasm' }) });
+      this.wasm = undefined;
+      // Bỏ tham chiếu công khai tới dữ liệu nạp; không giả định heap WASM có thể thu nhỏ.
+      delete (kernel.getRawModule() as unknown as { wasmBinary?: ArrayBuffer }).wasmBinary;
+      this.kernel = kernel;
+      if (this.heapBytes() > this.limits.maxHeapBytes) { this.dispose(); fail('Bộ nhớ khởi tạo nhân CAD vượt ngân sách thiết bị.', 'MEMORY_LIMIT'); }
+    })();
+    return this.initializing;
+  }
+
+  private get k() { return this.kernel ?? fail('Nhân CAD chưa sẵn sàng. Hãy chờ khởi tạo.', 'NOT_READY'); }
+  private heapBytes() { return this.kernel?.getRawModule().HEAPF32.buffer.byteLength ?? 0; }
+  getStats() { return { bodyCount: this.bodies.size, handleCount: this.kernel?.shapeCount ?? 0, heapBytes: this.heapBytes(),
+    triangleCount: [...this.bodies.values()].reduce((sum, body) => sum + body.triangleCount, 0), profileBoundaryMode: this.profileBoundaryMode, warnings: [...this.warnings] }; }
+  private budget() { if (this.heapBytes() > this.limits.maxHeapBytes) fail('Nhân CAD vượt ngân sách bộ nhớ. Hãy giảm độ phức tạp và nạp lại thiết kế.', 'MEMORY_LIMIT'); }
+  private body(id: string) { return this.bodies.get(id) ?? fail('Không tìm thấy vật thể B-rep được chọn.'); }
+  private run<T>(label: string, action: (scope: Scope) => T): T {
+    const scope = new Scope(this.k); this.warnings = [];
+    try { this.budget(); return action(scope); }
+    catch (error) { if (error instanceof KernelError) throw error; throw new KernelError(`Không thực hiện được ${label}. Hãy kiểm tra biên dạng, kích thước và tham chiếu tô-pô.`, "GEOMETRY_FAILED", error); }
+    finally { scope.close(); }
+  }
+  disposeBody(bodyId: string): void {
+    const body = this.bodies.get(bodyId); if (!body) return;
+    for (const handle of body.handles) this.k.release(handle);
+    this.bodies.delete(bodyId);
+  }
+  disposeAll(): void { for (const id of this.bodies.keys()) this.disposeBody(id); this.warnings = []; }
+  dispose(): void { if (this.kernel) { this.disposeAll(); this.kernel[Symbol.dispose](); this.kernel = undefined; } this.wasm = undefined; }
+
+  private entity(ref: TopoRef, kind?: EntityKind): Binding {
+    const binding = this.body(ref.bodyId).entities.get(ref.entityId);
+    if (!binding || (kind && binding.kind !== kind) || binding.kind !== ref.kind) fail('Tham chiếu mặt/cạnh/đỉnh đã cũ hoặc không đúng loại. Hãy chọn lại trên vật thể hiện tại.', 'STALE_REFERENCE');
+    return binding ?? fail('Tham chiếu tô-pô không còn tồn tại.', 'STALE_REFERENCE');
+  }
+  private sameBody(refs: TopoRef[], kind: EntityKind): { id: string; body: Body; handles: ShapeHandle[] } {
+    if (!refs.length || refs.some(ref => ref.bodyId !== refs[0].bodyId)) fail('Hãy chọn các thành phần trên cùng một vật thể.');
+    return { id: refs[0].bodyId, body: this.body(refs[0].bodyId), handles: refs.map(ref => this.entity(ref, kind).handle) };
+  }
+
+  private mesh(id: string, body: Body, faces: ShapeHandle[], edges: ShapeHandle[], vertices: ShapeHandle[]): TopologyMesh {
+    const mesh = this.k.meshShape(body.handle, { linearDeflection: this.limits.linearDeflectionMm, angularDeflection: this.limits.angularDeflectionRad });
+    if (mesh.triangleCount > this.limits.maxTrianglesPerBody) fail('Vật thể vượt giới hạn số tam giác hiển thị cho thiết bị RAM 4 GB.', 'MEMORY_LIMIT');
+    this.budget();
+    const faceGroups = mesh.faceGroups ?? fail('Nhân CAD chưa trả về ánh xạ mặt cho lưới hiển thị.');
+    const faceGroupsIndexed = mesh.faceGroupsIndexed ?? fail('Nhân CAD chưa trả về vị trí mặt cho lưới hiển thị.');
+    const faceId = (index: number) => `${id}@${body.revision}/face/${index}`;
+    const edgeId = (index: number) => `${id}@${body.revision}/edge/${index}`;
+    const vertexId = (index: number) => `${id}@${body.revision}/vertex/${index}`;
+    const outputFaces = Array.from(faceGroupsIndexed, (index, group) => {
+      const handle = faces[index]; if (handle === undefined) return fail('Ánh xạ mặt B-rep không hợp lệ.');
+      const surface = this.k.surfaceData(handle);
+      const type = ['plane', 'cylinder', 'cone', 'sphere', 'torus', 'bspline'].includes(surface.kind) ? surface.kind as TopologyMesh['faces'][number]['surfaceType'] : 'other';
+      // occt-wasm 5.27 trả số phần tử index, dù mô tả kiểu gọi là số tam giác.
+      const startIndex = faceGroups[group * 3]; const indexCount = faceGroups[group * 3 + 1];
+      if (startIndex % 3 || indexCount % 3) fail('Dải chỉ số mặt B-rep không chia hết cho ba.');
+      const result: TopologyMesh['faces'][number] = { faceId: faceId(index), faceIndex: index, startTriangle: startIndex / 3, triangleCount: indexCount / 3, surfaceType: type, areaMm2: this.k.getSurfaceArea(handle) };
+      if (surface.kind === 'plane') result.planeFrame = { origin: tuple(surface.location), normal: mul(tuple(surface.normal), this.k.shapeOrientation(handle) === 'reversed' ? -1 : 1), xAxis: tuple(surface.xDirection) };
+      if (surface.kind === 'cylinder' || surface.kind === 'sphere') result.radiusMm = surface.radius;
+      return result;
+    });
+    const wireframe = this.k.wireframe(body.handle, { source: 'triangulation', deflection: this.limits.linearDeflectionMm });
+    const outputEdges = Array.from(wireframe.edgeGroupsIndexed, (index, group) => {
+      const handle = edges[index]; if (handle === undefined) return fail('Ánh xạ cạnh B-rep không hợp lệ.');
+      const data = this.k.curveData(handle); const start = wireframe.edgeGroups[group * 3]; const count = wireframe.edgeGroups[group * 3 + 1];
+      const result: TopologyMesh['edges'][number] = { edgeId: edgeId(index), edgeIndex: index,
+        curveType: ['line', 'circle', 'ellipse', 'bspline'].includes(data.kind) ? data.kind as TopologyMesh['edges'][number]['curveType'] : 'other',
+        lengthMm: this.k.curveLength(handle), points: wireframe.points.slice(start, start + count) };
+      if (data.kind === 'circle') result.radiusMm = data.radius;
+      return result;
+    });
+    const bounds = this.k.getBoundingBox(body.handle, { precise: true, useTriangulation: false });
+    body.triangleCount = mesh.triangleCount;
+    return { bodyId: id, revision: body.revision, positions: mesh.positions, normals: mesh.normals, indices: mesh.indices,
+      faces: outputFaces, edges: outputEdges, vertices: vertices.map((handle, index) => ({ vertexId: vertexId(index), position: tuple(this.k.vertexPosition(handle)) })),
+      volumeMm3: Math.abs(this.k.getVolume(body.handle)), surfaceAreaMm2: this.k.getSurfaceArea(body.handle),
+      boundingBox: { min: [bounds.xmin, bounds.ymin, bounds.zmin], max: [bounds.xmax, bounds.ymax, bounds.zmax] } };
+  }
+
+  private stage(id: string, handle: ShapeHandle, scope: Scope) {
+    if (!id || id.length > 300) fail('Mã vật thể không hợp lệ.');
+    if (!this.k.isValid(handle) || this.k.isNull(handle)) fail('Phép dựng không tạo được hình B-rep hợp lệ.');
+    const entityCount = (['face', 'edge', 'vertex'] as const).reduce((sum, kind) => sum + this.k.subShapeCount(handle, kind), 0);
+    if (entityCount > 20000) fail('Vật thể có quá nhiều mặt/cạnh/đỉnh cho ngân sách thiết bị.', 'MEMORY_LIMIT');
+    const revision = (this.revisions.get(id) ?? 0) + 1;
+    const body: Body = { handle, revision, handles: new Set([handle]), entities: new Map(), triangleCount: 0 };
+    const lists = (['face', 'edge', 'vertex'] as const).map(kind => this.k.getSubShapes(handle, kind).map((part, index) => {
+      scope.own(part); body.handles.add(part); body.entities.set(`${id}@${revision}/${kind}/${index}`, { handle: part, kind, index }); return part;
+    }));
+    const mesh = this.mesh(id, body, lists[0], lists[1], lists[2]);
+    return { id, body, mesh };
+  }
+  private commit(results: Result[], scope: Scope, removeIds: string[] = []): TopologyMesh[] {
+    if (new Set(results.map(result => result.id)).size !== results.length) fail('Kết quả dựng hình có mã vật thể bị trùng.');
+    const replaced = new Set([...removeIds, ...results.map(result => result.id)]);
+    const remaining = [...this.bodies].filter(([id]) => !replaced.has(id));
+    if (remaining.length + results.length > this.limits.maxBodies) fail('Đã đạt giới hạn số vật thể của thiết bị.', 'MEMORY_LIMIT');
+    const staged = results.map(result => this.stage(result.id, result.handle, scope));
+    const triangles = remaining.reduce((sum, [, body]) => sum + body.triangleCount, 0) + staged.reduce((sum, item) => sum + item.body.triangleCount, 0);
+    if (triangles > this.limits.maxTotalTriangles) fail('Thiết kế vượt giới hạn tổng số tam giác cho thiết bị RAM 4 GB.', 'MEMORY_LIMIT');
+    this.budget();
+    for (const id of replaced) this.disposeBody(id);
+    for (const item of staged) { for (const handle of item.body.handles) scope.keep(handle); this.bodies.set(item.id, item.body); this.revisions.set(item.id, item.body.revision); }
+    return staged.map(item => item.mesh);
+  }
+  getBodyMesh(bodyId: string): TopologyMesh {
+    return this.run('hiển thị vật thể', () => { const body = this.body(bodyId); const list = (kind: EntityKind) => [...body.entities.values()].filter(entity => entity.kind === kind).sort((a, b) => a.index - b.index).map(entity => entity.handle); return this.mesh(bodyId, body, list('face'), list('edge'), list('vertex')); });
+  }
+
+  async createPrimitive(params: Feature<'primitive'>): Promise<TopologyMesh> {
+    return this.run('tạo khối', scope => {
+      positive(params.width, 'Chiều rộng/đường kính'); positive(params.height, 'Chiều cao'); vector(params.position); vector(params.rotationDeg);
+      let shape: ShapeHandle;
+      if (params.kind === 'box') { positive(params.depth, 'Chiều sâu'); shape = scope.own(this.k.makeBox(params.width, params.depth, params.height)); shape = scope.own(this.k.translate(shape, -params.width / 2, -params.depth / 2, 0)); }
+      else if (params.kind === 'cylinder') shape = scope.own(this.k.makeCylinder(params.width / 2, params.height));
+      else return fail('Bản nhân CAD hiện tại mới hỗ trợ tạo khối hộp và khối trụ.', 'UNSUPPORTED');
+      shape = this.rotate(shape, params.rotationDeg, [0, 0, 0], scope);
+      shape = scope.own(this.k.translate(shape, ...params.position));
+      return this.commit([{ id: params.outputBodyId, handle: shape }], scope)[0];
+    });
+  }
+  private rotate(shape: ShapeHandle, rotation: Vec3, pivot: Vec3, scope: Scope) {
+    vector(rotation); vector(pivot);
+    for (let axis = 0; axis < 3; axis++) if (rotation[axis]) { const direction: Vec3 = [0, 0, 0]; direction[axis] = 1; shape = scope.own(this.k.rotate(shape, { point: occt(pivot), direction: occt(direction) }, radians(rotation[axis]))); }
+    return shape;
+  }
+  private frame(plane: PlaneFrame) {
+    const origin = vector(plane.origin); const z = normalize(plane.normal);
+    const x = normalize(add(vector(plane.xAxis), mul(z, -dot(plane.xAxis, z)))); const y = cross(z, x);
+    return { origin, x, y, z };
+  }
+  private polygon(points: Vec2[], plane: PlaneFrame, scope: Scope, reverse = false) {
+    if (!Array.isArray(points) || points.length < 3 || points.length > 2048 || points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) fail('Biên đa giác phải có từ 3 đến 2.048 điểm hữu hạn.');
+    let loop = [...points]; if (Math.hypot(loop[0].x - loop.at(-1)!.x, loop[0].y - loop.at(-1)!.y) < 1e-8) loop.pop();
+    const area = loop.reduce((sum, p, i) => { const q = loop[(i + 1) % loop.length]; return sum + p.x * q.y - q.x * p.y; }, 0) / 2;
+    if (Math.abs(area) < 1e-9) fail('Biên đa giác có diện tích bằng 0.');
+    if ((area < 0) !== reverse) loop = loop.reverse();
+    const frame = this.frame(plane); const lifted = loop.map(p => occt(add(frame.origin, add(mul(frame.x, p.x), mul(frame.y, p.y)))));
+    const edges = lifted.map((point, index) => scope.own(this.k.makeLineEdge(point, lifted[(index + 1) % lifted.length])));
+    return scope.own(this.k.makeWire(edges));
+  }
+  private profileFace(profile: ClosedProfile2D, plane: PlaneFrame, scope: Scope) {
+    if (profile.holes.length > 128) fail('Vùng kín có quá nhiều lỗ.');
+    const wire = this.polygon(profile.outer, plane, scope); let face = scope.own(this.k.makeFace(wire));
+    if (profile.holes.length) face = scope.own(this.k.addHolesInFace(face, profile.holes.map(hole => this.polygon(hole, plane, scope, true))));
+    this.warnings = ['Biên phác thảo được dựng từ đa giác; đường cong đã lấy mẫu chưa được khôi phục thành đường cong giải tích.'];
+    return face;
+  }
+  private selectedProfiles(profiles: ClosedProfile2D[], ids: string[]) {
+    const selected = ids.length ? profiles.filter(profile => ids.includes(profile.id)) : profiles;
+    if (!selected.length || selected.length > 32 || (ids.length && selected.length !== new Set(ids).size)) fail('Không tìm thấy đủ vùng kín được chọn hoặc số vùng vượt giới hạn.');
+    return selected;
+  }
+  private modelingResults(feature: Feature<'extrude'> | Feature<'revolve'>, shapes: ShapeHandle[], scope: Scope) {
+    if (feature.mode === 'new') return this.commit(shapes.map((handle, index) => ({ id: `${feature.id}:body:${index}`, handle })), scope);
+    if (!feature.targetBodyIds.length) fail('Hãy chọn vật thể đích cho phép hợp/cắt/giao.');
+    if (feature.mode === 'union' && feature.targetBodyIds.length !== 1) fail('Hợp vùng đùn hiện chỉ hỗ trợ một vật thể đích mỗi lần.');
+    const results = feature.targetBodyIds.map(id => {
+      let shape = this.body(id).handle;
+      for (const tool of shapes) shape = scope.own(feature.mode === 'union' ? this.k.fuse(shape, tool) : feature.mode === 'subtract' ? this.k.cut(shape, tool) : this.k.common(shape, tool));
+      if (!this.k.subShapeCount(shape, 'solid')) fail('Phép dựng loại bỏ toàn bộ vật thể đích. Chưa thể biểu diễn kết quả rỗng trong bước lịch sử này.');
+      return { id, handle: shape };
+    });
+    return this.commit(results, scope);
+  }
+  async extrude(plane: PlaneFrame, profiles: ClosedProfile2D[], params: Feature<'extrude'>): Promise<TopologyMesh[]> {
+    return this.run('đùn biên dạng', scope => {
+      finite(params.distanceMm, 'Khoảng đùn'); if (Math.abs(params.distanceMm) < 1e-7) fail('Khoảng đùn phải khác 0.');
+      if (params.draftAngleDeg !== 0) fail('Đùn có góc nghiêng chưa được hỗ trợ. Hãy dùng phép tạo độ dốc riêng.', 'UNSUPPORTED');
+      const normal = this.frame(plane).z; const second = params.secondDistanceMm ?? 0; if (!Number.isFinite(second) || second < 0) fail('Khoảng đùn thứ hai không hợp lệ.');
+      const start = params.symmetric ? -params.distanceMm / 2 : -Math.sign(params.distanceMm) * second;
+      const length = params.symmetric ? params.distanceMm : params.distanceMm + Math.sign(params.distanceMm) * second;
+      const shapes = this.selectedProfiles(profiles, params.profileIds).map(profile => {
+        let face = this.profileFace(profile, plane, scope); if (start) face = scope.own(this.k.translate(face, ...mul(normal, start)));
+        return scope.own(this.k.extrude(face, ...mul(normal, length)));
+      });
+      return this.modelingResults(params, shapes, scope);
+    });
+  }
+  async revolve(plane: PlaneFrame, profiles: ClosedProfile2D[], params: Feature<'revolve'>): Promise<TopologyMesh[]> {
+    return this.run('quay biên dạng', scope => {
+      const angle = radians(params.angleDeg); if (Math.abs(angle) < 1e-9 || Math.abs(angle) > Math.PI * 2 + 1e-9) fail('Góc quay phải khác 0 và không quá 360 độ.');
+      const axis = { point: occt(vector(params.axisOrigin)), direction: occt(normalize(params.axisDirection)) };
+      const shapes = this.selectedProfiles(profiles, params.profileIds).map(profile => scope.own(this.k.revolve(this.profileFace(profile, plane, scope), axis, angle)));
+      return this.modelingResults(params, shapes, scope);
+    });
+  }
+  async booleanOp(params: Feature<'boolean'>): Promise<TopologyMesh[]> {
+    return this.run('hợp/cắt/giao khối', scope => {
+      if (!params.toolBodyIds.length || params.toolBodyIds.includes(params.targetBodyId)) fail('Hãy chọn vật thể công cụ khác vật thể đích.');
+      let result = this.body(params.targetBodyId).handle;
+      for (const id of new Set(params.toolBodyIds)) { const tool = this.body(id).handle; result = scope.own(params.operation === 'union' ? this.k.fuse(result, tool) : params.operation === 'subtract' ? this.k.cut(result, tool) : this.k.common(result, tool)); }
+      if (!this.k.subShapeCount(result, 'solid')) fail('Phép Boolean cho kết quả rỗng; vật thể gốc được giữ nguyên.');
+      const id = params.keepOriginals ? `${params.id}:body:0` : params.targetBodyId;
+      return this.commit([{ id, handle: result }], scope, params.keepOriginals ? [] : params.toolBodyIds);
+    });
+  }
+  private singleSolid(body: Body, scope: Scope) {
+    if (this.k.isSolid(body.handle)) return body.handle;
+    const solids = this.k.getSubShapes(body.handle, 'solid').map(handle => scope.own(handle));
+    if (solids.length !== 1) fail('Phép này yêu cầu một khối đặc duy nhất. Hãy tách các khối rời trước.'); return solids[0];
+  }
+  async fillet(params: Feature<'fillet'>): Promise<TopologyMesh> {
+    return this.run('bo cạnh', scope => { positive(params.radiusMm, 'Bán kính bo'); const selected = this.sameBody(params.edges, 'edge'); const result = scope.own(this.k.fillet(this.singleSolid(selected.body, scope), selected.handles, params.radiusMm)); return this.commit([{ id: selected.id, handle: result }], scope)[0]; });
+  }
+  async chamfer(params: Feature<'chamfer'>): Promise<TopologyMesh> {
+    return this.run('vát cạnh', scope => { positive(params.distanceMm, 'Khoảng vát'); if (params.secondDistanceMm !== undefined) positive(params.secondDistanceMm, 'Khoảng vát thứ hai'); const selected = this.sameBody(params.edges, 'edge');
+      const distance = params.secondDistanceMm === undefined ? params.distanceMm : { distance1: params.distanceMm, distance2: params.secondDistanceMm };
+      const result = scope.own(this.k.chamfer(this.singleSolid(selected.body, scope), selected.handles, distance)); return this.commit([{ id: selected.id, handle: result }], scope)[0]; });
+  }
+  async shell(params: Feature<'shell'>): Promise<TopologyMesh> {
+    return this.run('tạo vỏ rỗng', scope => { positive(params.thicknessMm, 'Độ dày'); const body = this.body(params.bodyId); if (params.openFaces.some(ref => ref.bodyId !== params.bodyId)) fail('Mặt mở phải thuộc vật thể tạo vỏ.');
+      const faces = params.openFaces.map(ref => this.entity(ref, 'face').handle); const shape = scope.own(this.k.shell(this.singleSolid(body, scope), faces, params.outward ? -params.thicknessMm : params.thicknessMm, 1e-6)); return this.commit([{ id: params.bodyId, handle: shape }], scope)[0]; });
+  }
+  async offsetFace(params: Feature<'offsetFace'>): Promise<TopologyMesh> {
+    return this.run('dịch mặt', scope => { finite(params.distanceMm, 'Khoảng dịch'); const selected = this.sameBody(params.faces, 'face'); const shape = scope.own(this.k.offsetFaces(this.singleSolid(selected.body, scope), selected.handles, params.distanceMm, 1e-6)); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
+  }
+  async draft(params: Feature<'draft'>): Promise<TopologyMesh> {
+    return this.run('tạo độ dốc', scope => { const selected = this.sameBody(params.faces, 'face'); const direction = normalize(params.pullDirection); const angle = radians(params.angleDeg); if (Math.abs(angle) >= Math.PI / 2) fail('Góc dốc phải nhỏ hơn 90 độ.'); const shape = scope.own(this.k.draft(this.singleSolid(selected.body, scope), selected.handles, angle, occt(direction), { origin: occt(vector(params.neutralOrigin)), normal: occt(direction) })); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
+  }
+  async transform(params: Feature<'transform'>): Promise<TopologyMesh[]> {
+    return this.run('di chuyển/xoay/tỷ lệ', scope => { positive(params.scaleFactor, 'Tỷ lệ'); vector(params.translationMm); vector(params.pivotMm); const results = params.bodyIds.map((id, index) => {
+      let shape = scope.own(this.k.copy(this.body(id).handle)); if (params.scaleFactor !== 1) shape = scope.own(this.k.scale(shape, occt(params.pivotMm), params.scaleFactor)); shape = this.rotate(shape, params.rotationDeg, params.pivotMm, scope); shape = scope.own(this.k.translate(shape, ...params.translationMm)); return { id: params.copy ? `${params.id}:body:${index}` : id, handle: shape };
+    }); return this.commit(results, scope); });
+  }
+  async mirror(params: Feature<'mirror'>): Promise<TopologyMesh[]> {
+    return this.run('đối xứng', scope => { const frame = this.frame(params.plane); const results = params.bodyIds.map((id, index) => { const source = this.body(id).handle; let shape = scope.own(this.k.mirror(source, occt(frame.origin), occt(frame.z))); if (params.mergeResult) shape = scope.own(this.k.fuse(source, shape)); return { id: params.mergeResult ? id : `${params.id}:body:${index}`, handle: shape }; }); return this.commit(results, scope); });
+  }
+  private count(value: number) { if (!Number.isInteger(value) || value < 1 || value > 128) fail('Số phần tử phải là số nguyên từ 1 đến 128.'); return value; }
+  async patternLinear(params: Feature<'patternLinear'>): Promise<TopologyMesh[]> {
+    return this.run('sao chép tuyến tính', scope => { const first = normalize(params.direction); const secondCount = this.count(params.secondCount ?? 1); const firstCount = this.count(params.count); const second = secondCount > 1 ? normalize(params.secondDirection ?? fail('Chưa chọn hướng sao chép thứ hai.')) : [0, 0, 0] as Vec3; finite(params.spacingMm, 'Khoảng cách'); finite(params.secondSpacingMm ?? 0, 'Khoảng cách thứ hai');
+      if (firstCount * secondCount * params.bodyIds.length > this.limits.maxBodies) fail('Số bản sao vượt giới hạn thiết bị.'); const results: Result[] = [];
+      for (const id of params.bodyIds) for (let i = 0; i < firstCount; i++) for (let j = 0; j < secondCount; j++) if (i || j) { const offset = add(mul(first, i * params.spacingMm), mul(second, j * (params.secondSpacingMm ?? 0))); results.push({ id: `${params.id}:body:${id}:${i}:${j}`, handle: scope.own(this.k.translate(this.body(id).handle, ...offset)) }); }
+      return this.commit(results, scope);
+    });
+  }
+  async patternCircular(params: Feature<'patternCircular'>): Promise<TopologyMesh[]> {
+    return this.run('sao chép theo vòng', scope => { const count = this.count(params.count); const angle = radians(params.totalAngleDeg); if (Math.abs(angle) > Math.PI * 2 + 1e-9) fail('Góc dãy tròn không được quá 360 độ.'); const axis = { point: occt(vector(params.axisOrigin)), direction: occt(normalize(params.axisDirection)) }; const full = Math.abs(Math.abs(angle) - Math.PI * 2) < 1e-8; const step = angle / (full ? count : Math.max(1, count - 1)); const results: Result[] = [];
+      if (count * params.bodyIds.length > this.limits.maxBodies) fail('Số bản sao vượt giới hạn thiết bị.');
+      for (const id of params.bodyIds) for (let i = 1; i < count; i++) results.push({ id: `${params.id}:body:${id}:${i}`, handle: scope.own(this.k.rotate(this.body(id).handle, axis, step * i)) });
+      return this.commit(results, scope);
+    });
+  }
+  async splitBody(params: Feature<'splitBody'>): Promise<TopologyMesh[]> {
+    return this.run('tách khối', scope => { const frame = this.frame(params.plane); const source = this.body(params.bodyId).handle; const positiveHalf = scope.own(this.k.halfSpace(occt(frame.origin), occt(frame.z))); const shapes = [scope.own(this.k.common(source, positiveHalf))]; if (params.keepBoth) shapes.push(scope.own(this.k.cut(source, positiveHalf)));
+      if (shapes.some(shape => !this.k.subShapeCount(shape, 'solid'))) fail('Mặt phẳng không cắt qua vật thể để tạo các phần đặc.'); return this.commit(shapes.map((handle, index) => ({ id: `${params.id}:body:${index}`, handle })), scope, [params.bodyId]); });
+  }
+  async sweep(_params: Feature<'sweep'>): Promise<TopologyMesh[]> { return fail('Quét theo đường dẫn chưa được nối với kho dữ liệu phác thảo trong adapter.', 'UNSUPPORTED'); }
+  async loft(_params: Feature<'loft'>): Promise<TopologyMesh[]> { return fail('Chuyển tiếp mặt cắt chưa được nối với kho dữ liệu phác thảo trong adapter.', 'UNSUPPORTED'); }
+
+  async measureExact(a: TopoRef, b?: TopoRef) {
+    return this.run('đo hình học', () => {
+      const handle = a.kind === 'body' ? this.body(a.bodyId).handle : this.entity(a).handle;
+      if (b) { const other = b.kind === 'body' ? this.body(b.bodyId).handle : this.entity(b).handle; return { distanceMm: this.k.distanceBetween(handle, other) }; }
+      if (a.kind === 'body') return { volumeMm3: Math.abs(this.k.getVolume(handle)), areaMm2: this.k.getSurfaceArea(handle) };
+      if (a.kind === 'face') { const data = this.k.surfaceData(handle); return { areaMm2: this.k.getSurfaceArea(handle), ...(data.kind === 'cylinder' || data.kind === 'sphere' ? { radiusMm: data.radius } : {}) }; }
+      if (a.kind === 'edge') { const data = this.k.curveData(handle); return { lengthMm: this.k.curveLength(handle), ...(data.kind === 'circle' ? { radiusMm: data.radius } : {}) }; }
+      return {};
+    });
+  }
+  async projectView2D(_bodyIds: string[], _direction: Vec3, _up: Vec3): Promise<ProjectedDrawing2D> { return fail('Chiếu bản vẽ đường khuất chưa được tích hợp và kiểm thử trong adapter.', 'UNSUPPORTED'); }
+
+  private compound(bodyIds: string[], scope: Scope) {
+    if (!bodyIds.length) fail('Hãy chọn ít nhất một vật thể để xuất.'); const shapes = bodyIds.map(id => this.body(id).handle); return shapes.length === 1 ? shapes[0] : scope.own(this.k.makeCompound(shapes));
+  }
+  exportBrepBody(bodyId: string): Uint8Array { return this.run('lưu BREP', () => this.k.toBREPBinary(this.body(bodyId).handle)); }
+  async restoreBrepBody(bodyId: string, bytes: Uint8Array): Promise<TopologyMesh> {
+    return this.run('khôi phục BREP', scope => { this.checkInput(bytes); const handle = scope.own(this.k.fromBREPBinary(bytes)); return this.commit([{ id: bodyId, handle }], scope)[0]; });
+  }
+  private checkInput(bytes: Uint8Array) { if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 32 * 1024 * 1024) fail('Tệp CAD phải có dữ liệu và không quá 32 MB.'); }
+  async exportFormat(bodyIds: string[], format: Parameters<BrepKernel['exportFormat']>[1]): Promise<Uint8Array> {
+    return this.run('xuất tệp CAD', scope => { if (!['step', 'stl', 'brep'].includes(format)) fail('Định dạng xuất này chưa được hỗ trợ bởi nhân CAD hiện tại.'); const shape = this.compound(bodyIds, scope);
+      if (format === 'step') return new TextEncoder().encode(this.k.exportStep(shape, { unit: 'mm', schema: 'AP214' }));
+      if (format === 'stl') return this.k.exportStl(shape, this.limits.linearDeflectionMm);
+      return this.k.toBREPBinary(shape);
+    });
+  }
+  async importFormat(bytes: Uint8Array, format: Parameters<BrepKernel['importFormat']>[1], prefix?: string): Promise<TopologyMesh[]> {
+    return this.run('nhập tệp CAD', scope => { this.checkInput(bytes); if (!['step', 'stl', 'brep'].includes(format)) fail('Định dạng nhập này chưa được hỗ trợ bởi nhân CAD hiện tại.');
+      const shape = scope.own(format === 'step' ? this.k.importStep(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) : format === 'stl' ? this.k.importStl(bytes) : this.k.fromBREPBinary(bytes));
+      // STL nhập là tập mặt tam giác, không trở lại được bề mặt giải tích ban đầu.
+      if (format === 'stl') this.warnings = ['Tệp STL chỉ chứa mặt tam giác; không khôi phục được bề mặt giải tích và lịch sử CAD ban đầu.'];
+      const solids = this.k.getSubShapes(shape, 'solid').map(handle => scope.own(handle)); const shapes = solids.length ? solids : [shape];
+      return this.commit(shapes.map((handle, index) => ({ id: prefix ? `${prefix}:nhap:${index}` : `nhap-${++this.importSequence}-${index}`, handle })), scope);
+    });
+  }
+}

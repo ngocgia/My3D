@@ -1,3 +1,4 @@
+import {CadEditor} from './src/CadEditor';
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -120,10 +121,13 @@ function Editor() {
       if (data.type === 'error' && typeof data.message === 'string') setStatus(data.message);
     } catch { setStatus('Không nhận được dữ liệu từ không gian 3D'); }
   }
+  const [cad,setCad]=useState(false);
+  if(cad)return <SafeAreaView style={s.safe}><StatusBar style="light"/><CadEditor project={project} close={()=>{setReady(false);setCad(false)}}/></SafeAreaView>;
   return <SafeAreaView style={s.safe}><StatusBar style="light" />
     <View style={s.header}><View><Text style={s.brand}>My<Text style={{ color: '#6ce6ce' }}>3D</Text></Text><Text style={s.subtitle}>XƯỞNG THIẾT KẾ CỦA BẠN</Text></View><View style={{ flex: 1 }} /><Text style={s.badge}>BẢN THỬ NGHIỆM</Text></View>
     <View style={s.projectBar}><TextInput accessibilityLabel="Tên dự án" value={nameDraft} editable={loaded} onChangeText={setNameDraft} onEndEditing={() => { const name = nameDraft.trim() || project.name; setNameDraft(name); if (name !== project.name) change({ ...project, name }); }} maxLength={80} style={s.projectName} /><Text style={s.muted}>{busy ? 'Đang xuất tệp…' : status}</Text></View>
     <ScrollView horizontal style={s.toolbar} contentContainerStyle={s.tools}>
+      <Button title="Mở CAD" active disabled={!loaded||busy} onPress={()=>setCad(true)}/>
       <Button title="＋ Khối hộp" onPress={() => add('box')} disabled={!loaded} /><Button title="＋ Khối trụ" onPress={() => add('cylinder')} disabled={!loaded} />
       <Button title="Hoàn tác" disabled={!history.length} onPress={() => { setFuture(f => [...f, project]); setProject(history[history.length - 1]); setHistory(h => h.slice(0, -1)); }} />
       <Button title="Làm lại" disabled={!future.length} onPress={() => { setHistory(h => [...h, project]); setProject(future[future.length - 1]); setFuture(f => f.slice(0, -1)); }} />

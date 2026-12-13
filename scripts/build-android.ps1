@@ -1,3 +1,4 @@
+param([string]$Architectures = 'arm64-v8a', [switch]$RegenerateNative)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 if (-not $env:JAVA_HOME) { $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr' }
@@ -20,11 +21,13 @@ npm.cmd run typecheck
 if ($LASTEXITCODE -ne 0) { throw 'Kiểm tra TypeScript thất bại.' }
 npm.cmd test
 if ($LASTEXITCODE -ne 0) { throw 'Kiểm thử hình học thất bại.' }
-npx.cmd expo prebuild --platform android --no-install
-if ($LASTEXITCODE -ne 0) { throw 'Chuẩn bị Android thất bại.' }
+if ($RegenerateNative -or -not (Test-Path 'android\gradlew.bat')) {
+    npx.cmd expo prebuild --platform android --no-install
+    if ($LASTEXITCODE -ne 0) { throw 'Chuẩn bị Android thất bại.' }
+}
 $wrapperPath = Join-Path $PSScriptRoot '..\android\gradle\wrapper\gradle-wrapper.properties'
 (Get-Content -LiteralPath $wrapperPath -Raw).Replace('networkTimeout=10000', 'networkTimeout=120000') | Set-Content -LiteralPath $wrapperPath -Encoding ascii
-& .\android\gradlew.bat -p android assembleRelease '-PreactNativeArchitectures=arm64-v8a,x86_64' --console=plain --max-workers=2
+& .\android\gradlew.bat -p android assembleRelease "-PreactNativeArchitectures=$Architectures" '-Pexpo.android.cmakeObjectPathMax=240' --console=plain --max-workers=2
 if ($LASTEXITCODE -ne 0) { throw 'Biên dịch APK thất bại.' }
 New-Item -ItemType Directory -Force builds | Out-Null
 Copy-Item -LiteralPath android\app\build\outputs\apk\release\app-release.apk -Destination builds\My3D-thu-nghiem.apk

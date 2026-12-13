@@ -13,6 +13,9 @@ export function createSolidMesh(solid: Solid, selected = false) {
   return mesh;
 }
 export function viewDirection(view: string) {
+  if(view==='bottom')return new THREE.Vector3(0,-1,.001).normalize();
+  if(view==='right'||view==='left')return new THREE.Vector3(view==='right'?1:-1,0,0);
+  if(view==='back')return new THREE.Vector3(0,0,-1);
   return view === 'top' ? new THREE.Vector3(0, 1, .001).normalize()
     : view === 'front' ? new THREE.Vector3(0, 0, 1)
     : new THREE.Vector3(1, .8, 1).normalize();

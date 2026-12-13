@@ -1,3 +1,4 @@
+import {cadView} from './cadView';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Solid } from './model';
@@ -56,6 +57,7 @@ try {
     radius = bounds.isEmpty() ? 100 : bounds.getBoundingSphere(new THREE.Sphere()).radius;
     requestRender();
   }
+  const cad=cadView(group,send,()=>{radius=new THREE.Box3().setFromObject(group).getBoundingSphere(new THREE.Sphere()).radius;requestRender()},dispose);
   const ray = new THREE.Raycaster();
   const pointers = new Map<number, { x: number; y: number }>(); let multiTouch = false;
   renderer.domElement.addEventListener('pointerdown', e => { if (!pointers.size) multiTouch = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pointers.size > 1) multiTouch = true; });
@@ -64,6 +66,7 @@ try {
     pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false;
     if (!down || !single || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
     ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+    if(cad.active)return cad.pick(ray.intersectObjects(group.children,false)[0]);
     send({ type: 'select', id: ray.intersectObjects(group.children, false)[0]?.object.userData.id ?? null });
   });
   renderer.domElement.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
@@ -72,6 +75,7 @@ try {
     try {
       const msg = JSON.parse(event.data);
       if (typeof msg.seq !== 'number' || msg.seq <= sequence) return; sequence = msg.seq;
+      if(msg.type.startsWith('cad')||msg.type.startsWith('kernel')) void cad.receive(msg);
       if (msg.type === 'update') update(msg.solids, msg.selected);
       if (msg.type === 'view') {
         const bounds = new THREE.Box3().setFromObject(group);

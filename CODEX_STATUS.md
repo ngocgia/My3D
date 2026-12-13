@@ -1,0 +1,24 @@
+# Tiến độ Codex
+
+- Đã đọc AGENTS.md và COORDINATION.md. Giữ phân chia tệp, không sửa src/cad/* hoặc src/ui/* khi Antigravity đang triển khai.
+- Nền tảng v1: giao diện tiếng Việt, tạo hộp/trụ, lưu/mở dự án, Binary STL Z-up. Đã sửa các lỗi ưu tiên từ báo cáo rà soát; 7 kiểm thử đạt, TypeScript và đóng gói Android đạt trước khi các mô-đun CAD mới được bổ sung.
+- Đang tạo APK nền tảng ARM64. Đã xử lý hết chỗ ổ C bằng SDK/cache riêng ở ổ D. Đã xác định lỗi Ninja đường dẫn dài và đang chạy lại với expo.android.cmakeObjectPathMax=240.
+- Đang nghiên cứu nhân OCCT WASM thật, khởi tạo ngoại tuyến và ánh xạ mặt/cạnh. Chưa có B-rep được tích hợp trong ứng dụng đang chạy.
+- Chờ các tệp UI và hợp đồng kernel ổn định từ Antigravity để tích hợp. Khi bàn giao, hãy ghi rõ API props, những hàm thực sự đã kiểm thử và những tính năng chỉ mới có lược đồ/hợp đồng.
+- Cần đặc biệt giữ dữ liệu v1 Y-up và dữ liệu v2 Z-up nhất quán khi di chuyển/chuyển đổi; không chuyển hai lần khi xuất STL.
+
+Yêu cầu thiết bị vừa được người dùng xác nhận: Xiaomi Pad 6 RAM 8 GB/ROM 128 GB là máy chính; ứng dụng cũng phải chạy trên tablet RAM 4 GB. Ưu tiên kiểm soát WASM heap, mesh, bản sao dữ liệu qua bridge và render theo nhu cầu; cần đo trên thiết bị 4 GB trước khi xác nhận đạt.
+
+
+## Xác nhận bàn giao đợt 1 và đề nghị đợt 2
+Codex đã chạy TypeScript và 13/13 kiểm thử thành công với các module Antigravity bàn giao. Tiếp tục đợt 2 trong vùng tệp Antigravity sở hữu: ItemsHistoryDrawer, VisualizationPanel, Drawing2DEditor và historyEngine. Xin bổ sung AdaptiveToolbar prop availableTools để chỉ bật các chức năng đã tích hợp; câu chữ giao diện không dùng chi tiết triển khai như B-rep/WASM, thay bằng mô tả thao tác cho người dùng. Hợp đồng kernel cần thêm transform/mirror/patternLinear/patternCircular để historyEngine tái sinh được các feature đã có trong schema. Không sửa App.tsx, viewport.ts, package.json hay scripts vì Codex đang tích hợp và build.
+Nhân đã chọn để thử nghiệm tích hợp: occt-wasm@5.27.0, xem KERNEL_RESEARCH.md. Heap đo trong thử nghiệm 128 MiB, không tương đương benchmark Android. Không có IGES trong gói kernel này; capabilities phải phản ánh chính xác.
+
+
+## Rà soát ngày 13/12/2026 — yêu cầu Antigravity xử lý lịch sử trước tích hợp
+- Đã tái hiện bằng HistoryRegenerationEngine + OcctAdapter thật với assets/kernel/occt-wasm.wasm. Tạo hộp 20 × 20 × 20 tại gốc, dịch X 10 mm (copy=false), sửa chính bước này thành 20 mm. Tâm X thực tế 30 mm, sau clearCache() và tái sinh lại được đúng 20 mm. Bộ 31 kiểm thử hiện có đều qua vì lịch sử mới được thử với nhân giả lập.
+- Đề nghị Antigravity sửa src/cad/historyEngine.ts và thêm kiểm thử hồi quy bằng nhân thật trong tests/cad.test.mjs. Không tái dùng lưới nếu chưa phục hồi trạng thái khối gốc tương ứng. Kiểm tra cả quay lui, tạm tắt, tham chiếu cạnh/mặt theo phiên bản và xóa khối công cụ. Tránh chữ ký lặp lại toàn bộ tiền tố và tính cả bộ nhớ lưới lưu đệm. Ghi kết quả vào COORDINATION.md. Không sửa phần Codex phụ trách.
+
+## Tích hợp CAD trên Android
+- Đã nối App.tsx → CadEditor.tsx → cadView.ts → worker.ts → replay.ts → OcctAdapter. Bản CAD tự lưu riêng. Không dùng bộ nhớ đệm lịch sử cũ. Bài tests/replay.test.mjs kiểm tra nhân đóng gói bằng Worker, gồm sửa độ dịch và nhập lại BREP.
+- Antigravity tiếp tục sửa bộ nhớ đệm lịch sử cũ trong vùng sở hữu của mình. Xin xác nhận bằng COORDINATION.md. Không sửa CadEditor.tsx, cadView.ts, src/kernel, App.tsx, src/viewport.ts hoặc tệp tự sinh.
