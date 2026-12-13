@@ -13,7 +13,8 @@ export type PickBody = {
   vertices: { position: V3 }[];
 };
 // plane: hệ trục của mặt phẳng được chọn (để phác thảo trên mặt); point: tọa độ điểm được chọn.
-export type PickResult = { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number; plane?: PlaneFrame; point?: V3 };
+// axis: hai đầu của cạnh được chọn (để xoay quanh cạnh); bỏ qua cạnh khép kín.
+export type PickResult = { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number; plane?: PlaneFrame; point?: V3; axis?: [V3, V3] };
 
 function segmentDistance2(p: V3, pts: ArrayLike<number>, i: number): number {
   const ax = pts[i - 3], ay = pts[i - 2], az = pts[i - 1], bx = pts[i], by = pts[i + 1], bz = pts[i + 2];
@@ -49,6 +50,11 @@ export function resolvePick(body: PickBody, triangle: number, point: V3, filter:
   const frame = body.faces[result.face]?.planeFrame;
   if (frame) result.plane = { origin: [...frame.origin], normal: [...frame.normal], xAxis: [...frame.xAxis] };
   if (result.vertex >= 0) result.point = [...body.vertices[result.vertex].position];
+  const pts = body.edges[result.edge]?.points;
+  if (pts && pts.length >= 6) {
+    const n = pts.length, a: V3 = [pts[0], pts[1], pts[2]], b: V3 = [pts[n - 3], pts[n - 2], pts[n - 1]];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > 1e-9) result.axis = [a, b];
+  }
   return result;
 }
 

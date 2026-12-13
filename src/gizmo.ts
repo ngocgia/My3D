@@ -71,3 +71,40 @@ function measure(handle: GizmoHandle, ray: THREE.Ray, center: V3): number | null
   const ro = toKernel(ray.origin), rd = toKernel(ray.direction), axis = AXES[handle.axis];
   return handle.kind === 'move' ? closestOnAxis(ro, rd, center, axis) : angleOnPlane(ro, rd, center, axis, AXES[(handle.axis + 1) % 3]);
 }
+
+// Mũi tên kéo mặt: một mũi tên theo pháp tuyến của mặt phẳng, kéo để đổi khoảng đùn hoặc dịch mặt.
+export function createPushArrow(parent: THREE.Object3D) {
+  const root = new THREE.Group(); root.visible = false; parent.add(root);
+  const mat = new THREE.MeshBasicMaterial({ color: '#f08a24', depthTest: false, transparent: true, opacity: .95 });
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .8, 8), mat); shaft.position.y = .4;
+  const head = new THREE.Mesh(new THREE.ConeGeometry(.1, .25, 16), mat); head.position.y = .92;
+  const grab = new THREE.Mesh(new THREE.CylinderGeometry(.16, .16, 1.1, 8), new THREE.MeshBasicMaterial({ visible: false })); grab.position.y = .55;
+  root.add(shaft, head, grab); root.traverse(o => { o.renderOrder = 6; });
+  let base: V3 = [0, 0, 0], normal: V3 = [0, 0, 1], drag: { start: number } | null = null;
+  return {
+    root,
+    // at: tâm mặt (tọa độ nhân), n: pháp tuyến đơn vị, offset: khoảng đang kéo.
+    show(at: V3, n: V3, size: number, offset: number) {
+      base = at; normal = n;
+      const tip: V3 = [at[0] + n[0] * offset, at[1] + n[1] * offset, at[2] + n[2] * offset];
+      root.position.copy(toWorld(tip));
+      root.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), toWorld(n).normalize());
+      root.scale.setScalar(size); root.visible = true;
+    },
+    hide() { root.visible = false; drag = null; },
+    get dragging() { return !!drag; },
+    begin(ray: THREE.Ray, offset: number): boolean {
+      if (!root.visible || !new THREE.Raycaster(ray.origin, ray.direction).intersectObject(grab, false).length) return false;
+      const t = closestOnAxis(toKernel(ray.origin), toKernel(ray.direction), base, normal);
+      if (t === null) return false;
+      drag = { start: t - offset }; return true;
+    },
+    // Khoảng kéo mới (mm, làm tròn 0,01) tính từ mặt gốc.
+    move(ray: THREE.Ray): number | null {
+      if (!drag) return null;
+      const t = closestOnAxis(toKernel(ray.origin), toKernel(ray.direction), base, normal);
+      return t === null ? null : Math.round((t - drag.start) * 100) / 100;
+    },
+    end() { drag = null; },
+  };
+}

@@ -130,7 +130,13 @@ export function sanitizeStep(raw: unknown): Step {
     case 'transformAxes': {
       const f = vec3(s.scaleAxes, 'Tỷ lệ theo trục');
       if (f.some(v => v <= 0 || v > 1000)) fail('Tỷ lệ theo trục phải lớn hơn 0 và không quá 1.000.');
-      return { ...head, type: 'transformAxes', bodyIds: bodyIds(s.bodyIds), translationMm: vec3(s.translationMm, 'Độ dịch'), rotationDeg: vec3(s.rotationDeg, 'Góc xoay'), pivotMm: vec3(s.pivotMm, 'Tâm xoay'), scaleAxes: f, copy: bool(s.copy, 'Tùy chọn sao chép') };
+      const step: Extract<Step, { type: 'transformAxes' }> = { ...head, type: 'transformAxes', bodyIds: bodyIds(s.bodyIds), translationMm: vec3(s.translationMm, 'Độ dịch'), rotationDeg: vec3(s.rotationDeg, 'Góc xoay'), pivotMm: vec3(s.pivotMm, 'Tâm xoay'), scaleAxes: f, copy: bool(s.copy, 'Tùy chọn sao chép') };
+      if (s.axisRotation !== undefined) {
+        if (!isObject(s.axisRotation)) fail('Trục xoay không hợp lệ.');
+        const r = s.axisRotation as Record<string, unknown>;
+        step.axisRotation = { origin: vec3(r.origin, 'Gốc trục xoay'), direction: vec3(r.direction, 'Hướng trục xoay', true), deg: num(r.deg, 'Góc xoay quanh trục', -360, 360) };
+      }
+      return step;
     }
     case 'transform':
       return { ...head, type: 'transform', suppressed, bodyIds: bodyIds(s.bodyIds), translationMm: vec3(s.translationMm, 'Độ dịch'), rotationDeg: vec3(s.rotationDeg, 'Góc xoay'),

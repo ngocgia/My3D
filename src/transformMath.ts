@@ -1,7 +1,9 @@
 // Toán biến đổi dùng chung cho xem trước, tay nắm kéo và kiểm thử: ma trận theo đúng thứ tự
 // nhân dựng hình áp dụng (tỷ lệ quanh tâm, xoay X rồi Y rồi Z quanh tâm, cuối cùng dịch).
 export type V3 = [number, number, number];
-export type Xform = { translation: V3; rotationDeg: V3; pivot: V3; scale: number; scaleAxes?: V3 };
+// axisRotation: xoay quanh một trục bất kỳ (ví dụ một cạnh), áp sau xoay X, Y, Z và trước khi dịch.
+export type AxisRotation = { origin: V3; direction: V3; deg: number };
+export type Xform = { translation: V3; rotationDeg: V3; pivot: V3; scale: number; scaleAxes?: V3; axisRotation?: AxisRotation };
 export type M4 = number[]; // 16 số, hàng trước (row-major)
 
 export const IDENTITY_XFORM = (): Xform => ({ translation: [0, 0, 0], rotationDeg: [0, 0, 0], pivot: [0, 0, 0], scale: 1 });
@@ -24,12 +26,43 @@ export function matrixOf(x: Xform): M4 {
   const s = x.scaleAxes ?? [x.scale, x.scale, x.scale];
   let m = mul(to, mul(scaling(s), back));
   for (let axis = 0; axis < 3; axis++) if (x.rotationDeg[axis]) m = mul(mul(to, mul(rotation(axis, x.rotationDeg[axis]), back)), m);
+  if (x.axisRotation && x.axisRotation.deg) m = mul(axisMatrix(x.axisRotation), m);
   return mul(translate(x.translation), m);
+}
+// Ma trận xoay quanh trục đi qua origin theo hướng direction (công thức Rodrigues).
+export function axisMatrix({ origin, direction, deg }: AxisRotation): M4 {
+  const l = Math.hypot(...direction);
+  if (l < 1e-12) throw Error('Trục xoay phải có hướng.');
+  const [x, y, z] = direction.map(v => v / l), t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), k = 1 - c;
+  const r: M4 = [c + x * x * k, x * y * k - z * s, x * z * k + y * s, 0, y * x * k + z * s, c + y * y * k, y * z * k - x * s, 0, z * x * k - y * s, z * y * k + x * s, c + z * z * k, 0, 0, 0, 0, 1];
+  return mul(translate(origin), mul(r, translate([-origin[0], -origin[1], -origin[2]])));
 }
 export const apply = (m: M4, [x, y, z]: V3): V3 => [m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7], m[8] * x + m[9] * y + m[10] * z + m[11]];
 // Ma trận 3×4 hàng trước cho nhân dựng hình.
 export const affine12 = (m: M4) => m.slice(0, 12);
-export const isIdentity = (x: Xform) => x.translation.every(v => v === 0) && x.rotationDeg.every(v => v === 0) && x.scale === 1 && (!x.scaleAxes || x.scaleAxes.every(v => v === 1));
+export const isIdentity = (x: Xform) => x.translation.every(v => v === 0) && x.rotationDeg.every(v => v === 0) && x.scale === 1 && (!x.scaleAxes || x.scaleAxes.every(v => v === 1)) && !x.axisRotation?.deg;
+// Ma trận đồng dạng (xoay, dịch, tỷ lệ đều): nhân giữ nguyên dạng hình học giải tích.
+export function isSimilarity(m: M4): boolean {
+  const cols = [0, 1, 2].map(j => [m[j], m[4 + j], m[8 + j]] as V3), n = cols.map(c => Math.hypot(...c));
+  const tol = 1e-9 * Math.max(...n, 1);
+  return Math.abs(n[0] - n[1]) < tol && Math.abs(n[1] - n[2]) < tol && Math.abs(dot(cols[0], cols[1])) < tol * n[0] && Math.abs(dot(cols[1], cols[2])) < tol * n[0] && Math.abs(dot(cols[0], cols[2])) < tol * n[0];
+}
+// Căn hai mặt phẳng: xoay để pháp tuyến mặt nguồn ngược hướng mặt đích (hoặc cùng hướng khi đảo),
+// rồi dịch theo pháp tuyến đích để mặt nguồn nằm trên mặt đích.
+export function alignPlanes(source: { origin: V3; normal: V3 }, target: { origin: V3; normal: V3 }, flip = false): { axisRotation?: AxisRotation; translation: V3 } {
+  const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
+  const a = unit(source.normal), want = flip ? unit(target.normal) : unit(target.normal).map(v => -v) as V3;
+  const c = dot(a, want);
+  let axisRotation: AxisRotation | undefined;
+  if (c < 1 - 1e-12) {
+    let axis = cross(a, want);
+    // Hai pháp tuyến ngược nhau: xoay 180° quanh một trục bất kỳ vuông góc.
+    if (Math.hypot(...axis) < 1e-9) axis = Math.abs(a[0]) < .9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0]);
+    axisRotation = { origin: source.origin, direction: unit(axis), deg: Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI };
+  }
+  const n = unit(target.normal), gap = dot(sub(target.origin, source.origin), n);
+  return { ...(axisRotation ? { axisRotation } : {}), translation: [n[0] * gap, n[1] * gap, n[2] * gap] };
+}
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

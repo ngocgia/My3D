@@ -12,10 +12,10 @@ const body = {
 
 test('Mỗi bộ lọc chỉ cho chọn đúng loại hình học', () => {
   const near = [9, 3, 0];
-  assert.deepEqual(resolvePick(body, 1, near, 'all'), { bodyId: 'k', face: 0, edge: 1, vertex: -1, length: 10, area: 100 });
+  assert.deepEqual(resolvePick(body, 1, near, 'all'), { bodyId: 'k', face: 0, edge: 1, vertex: -1, length: 10, area: 100, axis: [[10, 0, 0], [10, 10, 0]] });
   assert.deepEqual(resolvePick(body, 1, near, 'body'), { bodyId: 'k', face: -1, edge: -1, vertex: -1, length: 0, area: 0 });
   assert.deepEqual(resolvePick(body, 1, near, 'face'), { bodyId: 'k', face: 0, edge: -1, vertex: -1, length: 0, area: 100 });
-  assert.deepEqual(resolvePick(body, 1, near, 'edge'), { bodyId: 'k', face: -1, edge: 1, vertex: -1, length: 10, area: 0 });
+  assert.deepEqual(resolvePick(body, 1, near, 'edge'), { bodyId: 'k', face: -1, edge: 1, vertex: -1, length: 10, area: 0, axis: [[10, 0, 0], [10, 10, 0]] });
   assert.deepEqual(resolvePick(body, 1, near, 'vertex'), { bodyId: 'k', face: -1, edge: -1, vertex: 1, length: 0, area: 0, point: [10, 0, 0] });
   assert.equal(resolvePick(body, 99, near, 'face'), null, 'Không trúng mặt thì không chọn mặt');
   assert.equal(resolvePick({ ...body, vertices: [] }, 0, near, 'vertex'), null);
