@@ -137,7 +137,7 @@ export function trimAt(draft: SketchDraft, at: Point, radius: number, newId: (i:
     if (arc.sweep - hi > 1e-6) pieces.push(arcStroke(arc.c, arc.r, arc.start + hi, arc.sweep - hi));
     return replaceWith(draft, s, pieces, newId);
   }
-  throw Error('Chưa cắt được elip và rãnh.');
+  throw Error('Chưa cắt được elip, rãnh và đường cong spline.');
 }
 const isNeighbour = (k: number, i: number, n: number, closed: boolean) => k === i - 1 || k === i + 1 || (closed && (k === (i + 1) % n || k === (i - 1 + n) % n));
 function dedupe(pts: Point[]): Point[] { return pts.filter((p, i) => i === 0 || dist(p, pts[i - 1]) > 1e-7); }
@@ -212,7 +212,7 @@ function offsetOne(s: Stroke, d: number): Omit<Stroke, 'id'> {
     return arcStroke(arc.c, arc.r + d, arc.start, arc.sweep);
   }
   const chain = chainOf(s);
-  if (!chain) throw Error('Chưa tạo đường song song cho elip và rãnh.');
+  if (!chain) throw Error('Chưa tạo đường song song cho elip, rãnh và đường cong spline.');
   const { pts, closed } = chain, n = pts.length, m = closed ? n : n - 1;
   const lines: Seg[] = [];
   for (let i = 0; i < m; i++) {
