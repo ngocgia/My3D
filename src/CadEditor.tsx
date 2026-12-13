@@ -195,7 +195,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          setMode('new');drawPath(false);
          if(tab===1&&op==='loft')setSections([]);
          init(false);
-         let owner=next.switchTo?.id??next.projectId;
+
          if(next.restore||next.opened||next.switchTo){
            setPoints([]);setSections([]);setMany([]);setToolIds([]);setPickSet(null);setUntilFace(null);
            setVarDraft(null);setParamDraft(null);setRepick(null);setRememberedPlane(null);setFirstVertex(undefined);
@@ -205,7 +205,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            setItems(next.restore.items);setDraft(next.restore.sketch);
          }else if(next.opened&&created){
            const entry=created;
-           setProjectId(entry.id);rename(entry.name);owner=entry.id;
+           setProjectId(entry.id);rename(entry.name);
            const opened=next.opened.items??emptyItems();setItems(opened);
            const sk=next.opened.sketch??emptyDraft();setDraft(sk);
          }else{
@@ -213,7 +213,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            if(next.formulaItems)setItems(next.formulaItems);
          }
          statusTo(next.restore?'Đã khôi phục phiên bản':'Đã lưu bản CAD trên máy');lock(false);
-         if(owner)post({type:'thumbnail',token:owner});
+
          if(next.opened)finishOpen(next.opened,list);
          break;
        }
@@ -238,7 +238,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            }}]);
          }else error(pending.current?.opened||pending.current?.switchTo?m.message+' Dự án đang mở vẫn được giữ nguyên.':m.message);
          break;
-       case 'thumbnail':if(typeof m.token==='string'&&typeof m.data==='string')library.saveThumbnail(m.token,m.data).catch(()=>{});break;
+       case 'thumbnail':
+         if(typeof m.token==='string'&&typeof m.data==='string'){
+           library.saveThumbnail(m.token,m.data).then(()=>setThumbs(old=>({...old,[m.token]:m.data}))).catch(()=>{});
+         }
+         break;
        case 'cadPushValue':if(Number.isFinite(m.distance))setValues(v=>({...v,push:String(m.distance)}));break;
        case 'cadGizmo':{
          const t=m.translation,r=m.rotationDeg;
@@ -393,6 +397,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [firstVertex,setFirstVertex]=useState<V3>();
  const [editGuide,setEditGuide]=useState<{id:string;name:string}>();
  useEffect(()=>{post({type:'cadGuides',items:items.constructs??[]})},[items.constructs,rawBodies]);
+ // Chụp sau khi vùng vẽ đã nhận trạng thái ẩn và hình phụ đúng dự án.
+ // Bỏ qua cô lập tạm thời và hủy yêu cầu cũ khi dựng tiếp hoặc đổi dự án.
+ useEffect(()=>{
+   if(!projectId||busy||initial||lost||isolated)return;
+   const timer=setTimeout(()=>post({type:'thumbnail',token:projectId}),160);
+   return ()=>clearTimeout(timer);
+ },[projectId,busy,initial,lost,isolated,rawBodies,items]);
  useEffect(()=>{setRememberedPlane(null);setFirstVertex(undefined);setPlanePts([]);setEditGuide(undefined);setEdgeAxis(null)},[projectId]);
  function makeGuide(create:()=>Parameters<typeof addConstruct>[1]){
    try{
