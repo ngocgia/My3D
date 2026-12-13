@@ -19,6 +19,7 @@ import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
 import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
+import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
 import {emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
@@ -75,7 +76,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const alive=useRef(true);
  useEffect(()=>{alive.current=true;return ()=>{alive.current=false}},[]);
  useEffect(()=>()=>loader.current?.cancel(),[]);
- useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden})},[selected,pick,bodies,hidden]);
+ // Chọn nhiều khối (vùng quét hoặc chạm lần lượt) và bộ lọc loại hình học khi chạm.
+ const [many,setMany]=useState<string[]>([]);
+ const [boxMode,setBoxMode]=useState(false);
+ const [pickFilter,setPickFilter]=useState<PickFilter>('all');
+ useEffect(()=>{post({type:'cadFilter',mode:pickFilter})},[pickFilter]);
+ useEffect(()=>{post({type:'cadBoxMode',enabled:boxMode})},[boxMode]);
+ useEffect(()=>{setMany(ids=>ids.filter(id=>rawBodies.some(b=>b.bodyId===id)&&!hidden.includes(id)))},[rawBodies,hidden]);
+ useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden,ids:many})},[selected,pick,bodies,hidden,many]);
  function build(next:Step[],redo:Step[]=[],save=true,extra:{opened?:Opened;switchTo?:Target}={}){
    if(pending.current)return;
    if(JSON.stringify(next).length>MAX_LOCAL_CAD_CHARS){Alert.alert('Bản CAD vượt dung lượng lưu cục bộ. Hãy xuất tệp trước khi tạo bản mới.');lock(false);return}
@@ -104,7 +112,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          }
          break;
        }
-       case 'cadPick': if(!busy){select(m.id??'');setPick(m.pick);setTab(m.pick?2:-1)}break;
+       case 'cadPick':
+         if(busy)break;
+         if(many.length||boxMode){if(m.id)setMany(ids=>toggleSelection(ids,m.id));select('');setPick(undefined);break}
+         select(m.id??'');setPick(m.pick);setTab(m.pick?2:-1);break;
+       case 'cadBoxSelect':if(Array.isArray(m.ids)){setMany(m.ids.filter((id:unknown)=>typeof id==='string'));select('');setPick(undefined)}break;
        case 'cadBuilt':{
          const next=pending.current;if(!next)return;
          pending.current=null;
@@ -174,6 +186,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(projectId)library.saveItems(projectId,next).catch(()=>Alert.alert('Không lưu được thiết lập vật thể'));
  }
  function itemsTask(change:(s:ItemState)=>ItemState){try{updateItems(change(items))}catch(e){Alert.alert('My3D',e instanceof Error?e.message:'')}}
+ function appendAll(list:Step[]){
+   const locked=list.flatMap(step=>lockedTargets(items,step));
+   if(locked.length)return Alert.alert('Vật thể đang khóa','Mở khóa trước khi xóa hoặc sửa: '+bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', '));
+   setMany([]);build([...steps,...list]);
+ }
  function append(step:Step){
    const locked=lockedTargets(items,step);
    if(locked.length)return Alert.alert('Vật thể đang khóa',bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', ')+' đang khóa. Mở khóa trong mục Vật thể để sửa, dịch hoặc xóa.');
@@ -372,7 +389,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    </Pressable></>}
  </View>
  {!sketch&&<>
- {cut.enabled&&<View style={{position:'absolute',top:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
+ {(boxMode||many.length>0)&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,flexWrap:'wrap',maxWidth:width-40}]}>
+   <Text style={[s.text,{paddingHorizontal:6}]}>{many.length?many.length+' khối đang chọn':'Kéo trên vùng vẽ để chọn khối'}</Text>
+   {many.length>0&&<>
+   {btn('Ẩn',()=>itemsTask(st=>many.reduce((x,id)=>setBodyHidden(x,id,true),st)))}
+   {btn('Khóa',()=>itemsTask(st=>many.reduce((x,id)=>setBodyLocked(x,id,true),st)))}
+   {btn('Mở khóa',()=>itemsTask(st=>many.reduce((x,id)=>setBodyLocked(x,id,false),st)))}
+   {btn('Xóa',()=>Alert.alert('Xóa '+many.length+' khối?','Có thể hoàn tác.',[{text:'Hủy'},{text:'Xóa',onPress:()=>appendAll(many.map((id,i)=>({id:'d'+Date.now()+'-'+i,type:'delete' as const,bodyId:id,name:'Xóa '+(bodies.find(b=>b.bodyId===id)?.name??'khối')})))}]))}
+   {btn('Bỏ chọn',()=>setMany([]))}
+   </>}
+   {btn(boxMode?'Xong':'Chọn vùng',()=>setBoxMode(!boxMode),boxMode)}
+ </View>}
+ {cut.enabled&&<View style={{position:'absolute',top:many.length||boxMode?128:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
  <View pointerEvents="box-none" style={{position:'absolute',left:12,top:74,bottom:80,justifyContent:'center'}}>
    <View style={[s.float,{maxHeight:'100%',padding:4}]}>
      <ScrollView showsVerticalScrollIndicator={false} style={{flexGrow:0}}>
@@ -480,6 +508,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {current.boundingBox.max.map((v,i)=><Text key={i} style={s.text}>Kích thước {['X','Y','Z'][i]}    {fmt(v-current.boundingBox.min[i])} mm</Text>)}
  {pick&&<Text style={s.text}>Cạnh    {fmt(pick.length??0)} mm • Mặt    {fmt(pick.area??0)} mm²</Text>}
  </>:<Text style={s.small}>Chọn vật thể để xem kích thước.</Text>}
+ </>}
+ {(tab===5||tab===2)&&<>
+ <Text style={s.small}>Chạm để chọn</Text>
+ <View style={s.row}>{PICK_FILTERS.map(f=><View key={f}>{btn(PICK_FILTER_LABELS[f],()=>setPickFilter(f),pickFilter===f)}</View>)}</View>
+ {tab===5&&btn(boxMode?'Tắt chọn vùng':'Chọn nhiều bằng vùng quét',()=>{setBoxMode(!boxMode);if(!boxMode)setTab(-1)},boxMode)}
  </>}
  {tab===5&&<>
  <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor="#7b8a99" value={query} onChangeText={setQuery} maxLength={60}/>

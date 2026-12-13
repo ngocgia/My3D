@@ -88,8 +88,28 @@ try {
   const cad=cadView(group,send,()=>{radius=new THREE.Box3().setFromObject(group).getBoundingSphere(new THREE.Sphere()).radius;requestRender()},dispose);
   const ray = new THREE.Raycaster();
   const pointers = new Map<number, { x: number; y: number }>(); let multiTouch = false;
-  renderer.domElement.addEventListener('pointerdown', e => { if (!pointers.size) multiTouch = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pointers.size > 1) multiTouch = true; });
+  // Chế độ chọn vùng: kéo một ngón vẽ khung chọn thay vì xoay mô hình.
+  let boxMode=false,box:{id:number;x:number;y:number}|null=null;
+  const frameBox=document.createElement('div');
+  frameBox.style.cssText='position:absolute;display:none;border:1.5px solid #086dda;background:rgba(8,109,218,.12);pointer-events:none';
+  document.body.appendChild(frameBox);
+  function drawBox(x:number,y:number){
+    if(!box)return;
+    frameBox.style.display='block';frameBox.style.borderStyle=x>=box.x?'solid':'dashed';
+    frameBox.style.left=Math.min(x,box.x)+'px';frameBox.style.top=Math.min(y,box.y)+'px';
+    frameBox.style.width=Math.abs(x-box.x)+'px';frameBox.style.height=Math.abs(y-box.y)+'px';
+  }
+  renderer.domElement.addEventListener('pointerdown', e => {
+    if(boxMode&&cad.active&&!box&&!pointers.size){box={id:e.pointerId,x:e.clientX,y:e.clientY};return}
+    if (!pointers.size) multiTouch = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pointers.size > 1) multiTouch = true; });
+  renderer.domElement.addEventListener('pointermove', e => { if(box&&e.pointerId===box.id)drawBox(e.clientX,e.clientY); });
   renderer.domElement.addEventListener('pointerup', e => {
+    if(box&&e.pointerId===box.id){
+      const start=box;box=null;frameBox.style.display='none';
+      if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>8)cad.boxSelect({x0:start.x,y0:start.y,x1:e.clientX,y1:e.clientY},v=>{const p=v.project(camera);return [(p.x+1)/2*innerWidth,(1-p.y)/2*innerHeight]});
+      else{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);cad.pick(ray.intersectObjects(group.children.filter(m=>m.visible),false)[0])}
+      return;
+    }
     const down = pointers.get(e.pointerId); const single = pointers.size === 1 && !multiTouch;
     pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false;
     if (!down || !single || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
@@ -125,6 +145,7 @@ try {
         requestRender();
       }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
+      if(msg.type==='cadBoxMode'){boxMode=!!msg.enabled;controls.enabled=!boxMode;box=null;frameBox.style.display='none'}
       // Chụp ảnh thu nhỏ của dự án: vẽ ngay rồi đọc lại trong cùng lượt, không cần giữ bộ đệm vẽ.
       if(msg.type==='thumbnail'&&!lost){
         if(frame!==null){cancelAnimationFrame(frame);frame=null}
