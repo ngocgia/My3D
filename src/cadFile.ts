@@ -127,6 +127,17 @@ export function sanitizeStep(raw: unknown): Step {
       if (!['union', 'subtract', 'intersect'].includes(s.operation as string)) fail('Phép kết hợp không hợp lệ.');
       return { ...head, type: 'boolean', suppressed, operation: s.operation as 'union', targetBodyId: id(s.targetBodyId, 'Vật thể đích'), toolBodyIds: bodyIds(s.toolBodyIds), keepOriginals: bool(s.keepOriginals, 'Tùy chọn giữ khối gốc', false) };
     }
+    case 'transformAxes': {
+      const f = vec3(s.scaleAxes, 'Tỷ lệ theo trục');
+      if (f.some(v => v <= 0 || v > 1000)) fail('Tỷ lệ theo trục phải lớn hơn 0 và không quá 1.000.');
+      const step: Extract<Step, { type: 'transformAxes' }> = { ...head, type: 'transformAxes', bodyIds: bodyIds(s.bodyIds), translationMm: vec3(s.translationMm, 'Độ dịch'), rotationDeg: vec3(s.rotationDeg, 'Góc xoay'), pivotMm: vec3(s.pivotMm, 'Tâm xoay'), scaleAxes: f, copy: bool(s.copy, 'Tùy chọn sao chép') };
+      if (s.axisRotation !== undefined) {
+        if (!isObject(s.axisRotation)) fail('Trục xoay không hợp lệ.');
+        const r = s.axisRotation as Record<string, unknown>;
+        step.axisRotation = { origin: vec3(r.origin, 'Gốc trục xoay'), direction: vec3(r.direction, 'Hướng trục xoay', true), deg: num(r.deg, 'Góc xoay quanh trục', -360, 360) };
+      }
+      return step;
+    }
     case 'transform':
       return { ...head, type: 'transform', suppressed, bodyIds: bodyIds(s.bodyIds), translationMm: vec3(s.translationMm, 'Độ dịch'), rotationDeg: vec3(s.rotationDeg, 'Góc xoay'),
         pivotMm: vec3(s.pivotMm, 'Tâm xoay'), scaleFactor: positive(s.scaleFactor, 'Tỷ lệ'), copy: bool(s.copy, 'Tùy chọn sao chép') };
@@ -206,7 +217,7 @@ export function checkReferences(steps: Step[]): void {
         if (s.keepOriginals) add(s.id + ':body:0'); else s.toolBodyIds.forEach(drop);
         break;
       case 'delete': need(s.bodyId, i); drop(s.bodyId); break;
-      case 'transform': s.bodyIds.forEach(b => need(b, i)); if (s.copy) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
+      case 'transform': case 'transformAxes': s.bodyIds.forEach(b => need(b, i)); if (s.copy) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
       case 'mirror': s.bodyIds.forEach(b => need(b, i)); if (!s.mergeResult) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
       case 'patternLinear': case 'patternCircular': s.bodyIds.forEach(b => need(b, i)); prefixes.add(s.id + ':body:'); break;
       case 'splitBody': need(s.bodyId, i); drop(s.bodyId); add(s.id + ':body:0'); if (s.keepBoth) add(s.id + ':body:1'); break;

@@ -7,6 +7,8 @@ import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
 import type { replay, Step, PickInfo } from './kernel/replay';
 import { projectPoints, sanitizePlane, XY } from './sketchPlane';
+import { createGizmo, createPushArrow } from './gizmo';
+import { matrixOf, type Xform } from './transformMath';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
@@ -17,6 +19,68 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   let filter:PickFilter='all', many:string[]=[];
   const bridge=new KernelBridge(workerSource,message=>send({type:'cadLost',message}));
   const meshes=new Map<string,THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>>();
+  // Xem trước biến đổi: các khối đang biến đổi được đặt theo ma trận, tay nắm nằm tại tâm xoay sau khi dịch.
+  const gizmo=createGizmo(group.parent??group);
+  let preview:{ids:string[];xform:Xform;gizmo:boolean}|null=null;
+  const upright=new THREE.Matrix4().makeRotationX(-Math.PI/2);
+  function applyPreview(){
+    for(const [id,m] of meshes){
+      if(preview&&preview.ids.includes(id)){
+        const r=matrixOf(preview.xform);
+        m.matrixAutoUpdate=false;
+        m.matrix.copy(upright).multiply(new THREE.Matrix4().set(...(r as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number])));
+        m.matrixWorldNeedsUpdate=true;
+      }else if(!m.matrixAutoUpdate){m.matrixAutoUpdate=true;m.updateMatrix()}
+    }
+    const targets=preview?bodies.filter(b=>preview!.ids.includes(b.bodyId)):[];
+    if(preview?.gizmo&&targets.length){
+      const p=preview.xform.pivot,t=preview.xform.translation;
+      const size=Math.max(8,...targets.map(b=>Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))))*.45;
+      gizmo.show([p[0]+t[0],p[1]+t[1],p[2]+t[2]],size);
+    }else gizmo.hide();
+    draw();
+  }
+  let dragBase:Xform|null=null;
+  // Kéo mặt: mũi tên theo pháp tuyến tại tâm mặt và bản xem trước mặt dời theo khoảng kéo.
+  const push=createPushArrow(group.parent??group);
+  let pushState:{bodyId:string;face:number;distance:number;center:[number,number,number];normal:[number,number,number]}|null=null;
+  let ghost:THREE.Mesh|null=null;
+  function showPush(){
+    if(ghost){ghost.removeFromParent();ghost.geometry.dispose();(ghost.material as THREE.Material).dispose();ghost=null}
+    const b=pushState&&bodies.find(v=>v.bodyId===pushState!.bodyId),f=b?.faces[pushState?.face??-1],m=pushState&&meshes.get(pushState.bodyId);
+    if(!pushState||!b||!f||!m){push.hide();pushState=null;draw();return}
+    const size=Math.max(6,Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))*.3);
+    push.show(pushState.center,pushState.normal,size,pushState.distance);
+    const g=new THREE.BufferGeometry();g.setAttribute('position',m.geometry.attributes.position);g.setIndex(m.geometry.index);g.setDrawRange(3*f.startTriangle,3*f.triangleCount);
+    ghost=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#f08a24',transparent:true,opacity:.35,side:THREE.DoubleSide,depthTest:false}));
+    const n=pushState.normal,d=pushState.distance;ghost.position.set(n[0]*d,n[1]*d,n[2]*d);ghost.renderOrder=4;m.add(ghost);
+    draw();
+  }
+  function faceCenter(b:Bodies[number],face:number):[number,number,number]{
+    const f=b.faces[face],p=b.positions,idx=b.indices;let ax=0,ay=0,az=0,area=0;
+    for(let t=f.startTriangle;t<f.startTriangle+f.triangleCount;t++){
+      const [i,j,k]=[idx[3*t],idx[3*t+1],idx[3*t+2]].map(v=>3*v);
+      const ux=p[j]-p[i],uy=p[j+1]-p[i+1],uz=p[j+2]-p[i+2],vx=p[k]-p[i],vy=p[k+1]-p[i+1],vz=p[k+2]-p[i+2];
+      const a=Math.hypot(uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx)/2;area+=a;
+      ax+=a*(p[i]+p[j]+p[k])/3;ay+=a*(p[i+1]+p[j+1]+p[k+1])/3;az+=a*(p[i+2]+p[j+2]+p[k+2])/3;
+    }
+    return area>0?[ax/area,ay/area,az/area]:[0,0,0];
+  }
+  function gizmoDown(ray:THREE.Ray){
+    if(pushState&&push.begin(ray,pushState.distance))return true;
+    if(!preview||!gizmo.begin(ray))return false;
+    dragBase=JSON.parse(JSON.stringify(preview.xform));return true;
+  }
+  function gizmoMove(ray:THREE.Ray){
+    if(push.dragging&&pushState){const d=push.move(ray);if(d!==null){pushState.distance=d;showPush();send({type:'cadPushValue',distance:d})}return}
+    const r=gizmo.move(ray);if(!r||!preview||!dragBase)return;
+    const next:Xform=JSON.parse(JSON.stringify(dragBase));
+    if(r.handle.kind==='move')next.translation[r.handle.axis]=Math.round((dragBase.translation[r.handle.axis]+r.delta)*100)/100;
+    else{const angle=dragBase.rotationDeg[r.handle.axis]+r.delta;next.rotationDeg=[0,0,0];next.rotationDeg[r.handle.axis]=((angle+540)%360)-180}
+    preview.xform=next;applyPreview();
+    send({type:'cadGizmo',translation:next.translation,rotationDeg:next.rotationDeg});
+  }
+  function gizmoUp(){gizmo.end();push.end();dragBase=null}
   function show(next:Bodies){
     for(const mesh of meshes.values()) dispose(mesh);
     meshes.clear(); bodies=next;
@@ -63,7 +127,8 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         line.renderOrder=2;m.add(line);
       }
     }
-    draw();
+    // Bản xem trước kéo mặt bị gỡ cùng các lớp tô sáng, nên dựng lại sau khi tô sáng.
+    if(pushState)showPush();else draw();
   }
   function pick(hit?:THREE.Intersection){
     const bodyId=hit?.object.userData.id;
@@ -89,8 +154,21 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           try{await bridge.call('replay',[committed])}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
           throw error;
         }
-        show(next);committed=msg.steps;
+        show(next);committed=msg.steps;pushState=null;showPush();applyPreview();
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
+      }
+      if(msg.type==='cadPush'&&!push.dragging){
+        const b=bodies.find(v=>v.bodyId===msg.bodyId),f=b?.faces[msg.face];
+        const n=f?.planeFrame?.normal,l=n?Math.hypot(...n):0;
+        pushState=b&&f&&n&&l>0&&msg.show&&Number.isFinite(msg.distance)?{bodyId:b.bodyId,face:msg.face,distance:msg.distance,center:faceCenter(b,msg.face),normal:n.map(v=>v/l) as [number,number,number]}:null;
+        showPush();
+      }
+      if(msg.type==='cadPreview'){
+        const x=msg.xform as Xform|null;
+        const ok=(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n));
+        if(!gizmo.dragging)preview=x&&Array.isArray(msg.ids)&&msg.ids.length&&ok(x.translation)&&ok(x.rotationDeg)&&ok(x.pivot)&&Number.isFinite(x.scale)&&x.scale>0&&(!x.scaleAxes||ok(x.scaleAxes)&&x.scaleAxes.every(v=>v>0))
+          ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
+        applyPreview();
       }
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){
@@ -133,5 +211,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,pick,boxSelect,get active(){return active}};
+  return {receive,pick,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }
