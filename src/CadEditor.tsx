@@ -27,7 +27,10 @@ import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX
 import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
+import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
+import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
+import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
 import {addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
 
@@ -44,7 +47,10 @@ const labels={push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ 
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
 const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
 type IconName=keyof typeof icons;
-function Icon({name,color='#253447',size=23}:{name:IconName;color?:string;size?:number}){
+// Màu biểu tượng mặc định theo chủ đề đang dùng.
+const InkContext=React.createContext('#253447');
+function Icon({name,color,size=23}:{name:IconName;color?:string;size?:number}){
+ const ink=React.useContext(InkContext);color??=ink;
  return <Image source={icons[name]} style={{width:size,height:size,tintColor:color}}/>;
 }
 const blue='#086dda';
@@ -94,6 +100,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [menu,setMenu]=useState<{id:string|null;pick?:PickInfo;x:number;y:number}|null>(null);
  const viewToken=useRef('');
  useEffect(()=>{loadUiPrefs(AsyncStorage).then(setPrefs)},[]);
+ const pal=paletteOf(prefs.theme),s=STYLES[prefs.theme];
  function changePrefs(next:UiPrefs){setPrefs(next);saveUiPrefs(AsyncStorage,next).catch(()=>Alert.alert('Không lưu được thiết lập giao diện'))}
  const [pickFilter,setPickFilter]=useState<PickFilter>('all');
  useEffect(()=>{post({type:'cadFilter',mode:pickFilter})},[pickFilter]);
@@ -113,7 +120,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      switch(m.type){
        case 'ready':
          if(loader.current)return;
-         post({type:'studio'});
+         post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor});post({type:'studio'});post({type:'inputPrefs',penOnly:prefs.penOnly});post({type:'cadLabels',enabled:prefs.dims});
          loader.current=new NativeKernelLoader(post,p=>progressTo(Math.floor(p*100)));
          statusTo('Đang nạp bộ dựng hình…');await loader.current.load();break;
        case 'kernelAck': loader.current?.acknowledge(m.token,m.index);break;
@@ -287,13 +294,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  function appendAll(list:Step[]){
    const locked=list.flatMap(step=>lockedTargets(items,step));
    if(locked.length)return Alert.alert('Vật thể đang khóa','Mở khóa trước khi xóa hoặc sửa: '+bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', '));
-   setMany([]);build([...steps,...list]);
+   setMany([]);build(list.reduce(insertAtStop,steps));
  }
  function append(step:Step){
    const locked=lockedTargets(items,step);
    if(locked.length)return Alert.alert('Vật thể đang khóa',bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', ')+' đang khóa. Mở khóa trong mục Vật thể để sửa, dịch hoặc xóa.');
    if(JSON.stringify(step,(_,v)=>{if(typeof v==='number'&&(!Number.isFinite(v)||Math.abs(v)>100000))return 'INVALID';return v}).includes('"INVALID"'))return Alert.alert('Hãy nhập số hợp lệ trong khoảng ±100.000.');
-   build([...steps,step]);
+   build(insertAtStop(steps,step));
  }
  const kinds={box:'Khối hộp',cylinder:'Khối trụ',sphere:'Khối cầu',cone:'Khối nón',torus:'Khối xuyến'};
  const [primitive,setPrimitive]=useState<keyof typeof kinds>('box');
@@ -535,7 +542,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  function action(icon:IconName,label:string,run:()=>void,active=false,disabled=false,caption=false){
    return <Pressable key={icon} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected:active,disabled}} disabled={disabled}
      onPress={run} style={({pressed})=>[s.action,caption&&s.caption,active&&s.chosen,pressed&&s.pressed,disabled&&{opacity:.3}]}>
-     <Icon name={icon} color={active?blue:'#28384c'} size={caption?25:22}/>
+     <Icon name={icon} color={active?blue:pal.icon} size={caption?25:22}/>
      {caption&&<Text style={[s.captionText,active&&{color:blue}]}>{label}</Text>}
    </Pressable>
  }
@@ -566,16 +573,47 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(many.length){setMany([]);return}
    if(selected){select('');setPick(undefined)}
  }
- const undo=()=>build(steps.slice(0,-1),[...future,steps.at(-1)!]);
- const redo=()=>build([...steps,future.at(-1)!],future.slice(0,-1));
+ // Có điểm dừng thì hoàn tác và làm lại tại điểm dừng, không đụng các bước phía sau.
+ const stopAt=steps.findIndex(f=>f.stop);
+ const undo=()=>{
+   if(stopAt<0)return build(steps.slice(0,-1),[...future,steps.at(-1)!]);
+   const removed={...steps[stopAt],stop:undefined} as Step;delete removed.stop;
+   build(setStop(steps.filter((_,i)=>i!==stopAt),stopAt-1>=0?stopAt-1:null),[...future,removed]);
+ };
+ const redo=()=>build(insertAtStop(steps,future.at(-1)!),future.slice(0,-1));
+ // Lịch sử: bước đang chọn để sửa, giá trị đang nhập, lọc theo vật thể.
+ const [stepSel,setStepSel]=useState<string|null>(null);
+ const [paramDraft,setParamDraft]=useState<Record<string,string>|null>(null);
+ const [stepName,setStepName]=useState<string|null>(null);
+ const [onlyBody,setOnlyBody]=useState(false);
+ const history=React.useMemo(()=>activeSteps(steps),[steps]);
+ // Biến dùng chung: tính theo thứ tự phụ thuộc; đổi biến thì tính lại mọi công thức và dựng lại.
+ const variables=items.variables??[];
+ const varResult=React.useMemo(()=>evaluateVariables(variables),[items.variables]);
+ const formulaErrors=React.useMemo(()=>applyFormulas(steps,varResult.values).errors,[steps,varResult]);
+ const [varDraft,setVarDraft]=useState<{name:string;expr:string;editing?:string}|null>(null);
+ function changeVariables(next:Variable[]){
+   const r=evaluateVariables(next);
+   const bad=Object.entries(r.errors).find(([n])=>!evaluateVariables(variables).errors[n]);
+   if(bad)return Alert.alert('Biến '+bad[0],bad[1]);
+   const applied=applyFormulas(steps,r.values);
+   const failed=Object.entries(applied.errors)[0];
+   if(failed)return Alert.alert('Công thức không tính được',(steps.find(x=>x.id===failed[0])?.name??'')+': '+failed[1]);
+   itemsTask(st=>({...st,variables:next.length?next:undefined}));
+   if(applied.changed)build(applied.steps);
+   setVarDraft(null);
+ }
+ function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
  const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
  const panelWidth=Math.min(316,width-(sketch?24:104));
  // Người thuận tay trái: thanh công cụ chính sang phải, bảng phụ sang trái.
  const side=sides(prefs),flipped=prefs.handed==='left';
  const right=(tab===4||tab===7||tab===8||sketch)!==flipped;
  useEffect(()=>{post({type:'inputPrefs',penOnly:prefs.penOnly})},[prefs.penOnly]);
- return <View style={{flex:1,backgroundColor:'#f3f5f7'}}>
- <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:'#f3f5f7'}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
+ useEffect(()=>{post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor})},[prefs.theme]);
+ useEffect(()=>{post({type:'cadLabels',enabled:prefs.dims})},[prefs.dims]);
+ return <InkContext.Provider value={pal.icon}><View style={{flex:1,backgroundColor:pal.canvas}}>
+ <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
  {sketch&&<SketchPad points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
    onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
    onMove={movePointConstrained} constrain={constrainMode?{picked,onPick:pickElement}:undefined}
@@ -635,7 +673,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,[side.extra]:12}]}>
    {action('fit','Góc nhìn',()=>open(8),tab===8)}
    <Pressable accessibilityLabel="Bật hoặc tắt lưới" onPress={()=>{post({type:'grid',visible:!grid});toggleGrid(!grid)}} style={s.project}>
-     <Icon name="grid" size={20} color={grid?blue:'#6d7d8d'}/><Text style={s.text}>mm</Text>
+     <Icon name="grid" size={20} color={grid?blue:pal.iconOff}/><Text style={s.text}>mm</Text>
    </Pressable>
  </View>
  </>}
@@ -670,7 +708,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          return <>
            {body&&<Text numberOfLines={1} style={[s.title,{paddingHorizontal:8,paddingVertical:4}]}>{body.name}</Text>}
            {entries.map(([label,f,off])=><Pressable key={label} accessibilityRole="menuitem" accessibilityState={{disabled:!!off}} disabled={!!off} onPress={run(f)} style={({pressed})=>[{paddingHorizontal:10,paddingVertical:10,borderRadius:8},pressed&&s.pressed,off&&{opacity:.35}]}>
-             <Text style={[s.text,label==='Xóa'&&{color:'#c23a3a'}]}>{label}</Text></Pressable>)}
+             <Text style={[s.text,label==='Xóa'&&{color:pal.danger}]}>{label}</Text></Pressable>)}
            <Pressable accessibilityRole="menuitem" onPress={()=>setMenu(null)} style={{paddingHorizontal:10,paddingVertical:10}}><Text style={s.small}>Hủy</Text></Pressable>
          </>;
        })()}
@@ -834,9 +872,75 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </>}
  {tab===4&&<>
  {!steps.length&&<Text style={s.small}>Chưa có thao tác nào trong bản CAD.</Text>}
- {steps.map((f,i)=><View key={f.id}>{btn((i+1)+' • '+f.name,()=>build(steps.slice(0,i+1),[...future,...steps.slice(i+1).reverse()]),i===steps.length-1)}</View>)}
- <Text style={s.small}>Chọn bước để quay lại. Dùng Làm lại để tiến tới bước kế tiếp.</Text>
- {steps.at(-1)?.type==='transform'&&<>{inputs('x','y','z')}{btn('Sửa độ dịch bước cuối',()=>{const f=steps.at(-1);if(f?.type==='transform'&&xyz.every(Number.isFinite))build([...steps.slice(0,-1),{...f,translationMm:xyz}])})}</>}
+ {selected&&steps.length>0&&<View style={s.row}>{btn(onlyBody?'Đang lọc theo '+(current?.name??'vật đang chọn'):'Chỉ bước của vật đang chọn',()=>setOnlyBody(!onlyBody),onlyBody)}</View>}
+ {(()=>{
+   const shown=onlyBody&&selected?new Set(relatedSteps(steps,selected)):null;
+   return steps.map((f,i)=>{
+     if(shown&&!shown.has(f.id))return null;
+     const after=history.stopIndex>=0&&i>history.stopIndex,skip=history.skipped.includes(f.id);
+     const tag=f.suppressed?' · tạm tắt':skip?' · bị bỏ qua':after?' · sau điểm dừng':'';
+     return <View key={f.id}>
+       {btn((i+1)+' • '+f.name+tag,()=>{setStepSel(stepSel===f.id?null:f.id);setParamDraft(null);setStepName(null)},stepSel===f.id)}
+       {f.stop&&<Text style={[s.small,{color:blue,fontWeight:'700'}]}>— Điểm dừng: các bước bên dưới chưa được dựng —</Text>}
+     </View>;
+   });
+ })()}
+ {(()=>{
+   const i=steps.findIndex(f=>f.id===stepSel),f=steps[i];
+   if(!f)return <Text style={s.small}>Chạm một bước để sửa thông số, đổi tên, tạm tắt, đặt điểm dừng, đổi thứ tự hoặc sao chép.</Text>;
+   const params=paramsOf(f);
+   return <>
+     <Text style={s.title}>{f.name}</Text>
+     {stepName!==null?<>
+       <TextInput style={s.input} accessibilityLabel="Tên bước" value={stepName} onChangeText={setStepName} maxLength={120}/>
+       <View style={s.row}>{btn('Lưu tên',()=>{historyTask(()=>renameStep(steps,f.id,stepName));setStepName(null)},true)}{btn('Hủy',()=>setStepName(null))}</View>
+     </>:paramDraft?<>
+       {params.map(q=><View key={q.path} style={{gap:4}}><Text style={s.small}>{q.label}</Text>
+         <TextInput style={s.input} accessibilityLabel={q.label} autoCapitalize="none" autoCorrect={false} value={paramDraft[q.path]??''} onChangeText={t=>setParamDraft({...paramDraft,[q.path]:t})}/></View>)}
+       <View style={s.row}>{btn('Áp dụng',()=>{
+         try{
+           const next=setFromText(f,paramDraft,varResult.values);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
+         }catch(e){Alert.alert('Thông số',e instanceof Error?e.message:'')}
+       },true)}{btn('Hủy',()=>setParamDraft(null))}</View>
+       <Text style={s.small}>Nhập số hoặc công thức theo biến, ví dụ: dai * 2 + 5. Áp dụng sẽ dựng lại toàn bộ lịch sử. Bấm Hủy để giữ nguyên kết quả hiện tại.</Text>
+     </>:<>
+       <View style={s.row}>
+         {btn('Sửa thông số',()=>setParamDraft(Object.fromEntries(params.map(q=>[q.path,f.exprs?.[q.path]??String(Number(q.value.toFixed(6)))]))),false,!params.length)}
+         {btn('Đổi tên',()=>setStepName(f.name))}
+         {btn(f.suppressed?'Bật lại':'Tạm tắt',()=>historyTask(()=>setSuppressed(steps,f.id,!f.suppressed)),!!f.suppressed)}
+       </View>
+       <View style={s.row}>
+         {btn(f.stop?'Bỏ điểm dừng':'Dừng sau bước này',()=>historyTask(()=>setStop(steps,f.stop?null:i)),!!f.stop,!f.stop&&i===steps.length-1)}
+         {btn('Lên',()=>historyTask(()=>moveStep(steps,i,-1)),false,i===0)}
+         {btn('Xuống',()=>historyTask(()=>moveStep(steps,i,1)),false,i===steps.length-1)}
+         {btn('Sao chép',()=>historyTask(()=>duplicateStep(steps,i,'c'+Date.now())))}
+         {btn('Xóa bước',()=>{
+           const deps=dependentsOf(steps,i);
+           if(deps.length)return Alert.alert('Không xóa được bước','Các bước sau đang dùng khối do bước này tạo: '+deps.join(', ')+'. Có thể Tạm tắt thay vì xóa.');
+           Alert.alert('Xóa bước "'+f.name+'"?','Bước sẽ bị gỡ khỏi lịch sử. Muốn giữ lại để dùng sau, hãy chọn Tạm tắt.',[{text:'Hủy'},{text:'Xóa',onPress:()=>{setStepSel(null);historyTask(()=>{const rest=steps.filter(x=>x.id!==f.id);return f.stop?setStop(rest,i-1>=0?i-1:null):rest})}}]);
+         })}
+       </View>
+       {!params.length&&<Text style={s.small}>Bước này không có thông số số để sửa.</Text>}
+       {f.exprs&&<Text style={s.small}>Công thức: {Object.entries(f.exprs).map(([k,e])=>(params.find(q=>q.path===k)?.label??k)+' = '+e).join(' · ')}</Text>}
+       {formulaErrors[f.id]&&<Text style={[s.small,{color:pal.danger}]}>{formulaErrors[f.id]}</Text>}
+     </>}
+   </>;
+ })()}
+ <Text style={s.title}>Biến dùng chung</Text>
+ {variables.map(v=><View key={v.name} style={s.row}>
+   {btn(v.name+' = '+v.expr+(varResult.errors[v.name]?' · lỗi':v.expr.trim()!==String(varResult.values[v.name])?' → '+Number(varResult.values[v.name]?.toFixed(4)):''),()=>setVarDraft({name:v.name,expr:v.expr,editing:v.name}),varDraft?.editing===v.name)}
+   {btn('Xóa',()=>{const used=usesOf(v.name,variables,steps);if(used.length)return Alert.alert('Biến đang được dùng',used.join(', '));changeVariables(variables.filter(x=>x.name!==v.name))})}
+ </View>)}
+ {varDraft?<>
+   {!varDraft.editing&&<TextInput style={s.input} accessibilityLabel="Tên biến" placeholder="Tên biến, ví dụ: dai" placeholderTextColor={pal.placeholder} autoCapitalize="none" autoCorrect={false} value={varDraft.name} onChangeText={t=>setVarDraft({...varDraft,name:t.trim()})}/>}
+   <TextInput style={s.input} accessibilityLabel="Giá trị hoặc công thức của biến" placeholder="Giá trị hoặc công thức, ví dụ: rong / 2" placeholderTextColor={pal.placeholder} autoCapitalize="none" autoCorrect={false} value={varDraft.expr} onChangeText={t=>setVarDraft({...varDraft,expr:t})}/>
+   <View style={s.row}>{btn('Lưu biến',()=>{
+     if(!varDraft.editing){const err=nameError(varDraft.name,variables);if(err)return Alert.alert('Tên biến',err)}
+     if(!varDraft.expr.trim())return Alert.alert('Hãy nhập giá trị cho biến.');
+     changeVariables(varDraft.editing?variables.map(x=>x.name===varDraft.editing?{...x,expr:varDraft.expr.trim()}:x):[...variables,{name:varDraft.name,expr:varDraft.expr.trim()}]);
+   },true)}{btn('Hủy',()=>setVarDraft(null))}</View>
+ </>:btn('Thêm biến',()=>setVarDraft({name:'',expr:''}),false,variables.length>=64)}
+ <Text style={s.small}>Dùng tên biến trong ô thông số của bước (Sửa thông số). Đổi giá trị biến một lần, mọi kích thước dùng nó được tính và dựng lại. Vòng phụ thuộc giữa các biến bị từ chối.</Text>
  </>}
  {tab===9&&<>
  {current?<><Text style={s.title}>{current.name}</Text>
@@ -852,7 +956,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {tab===5&&btn(boxMode?'Tắt chọn vùng':'Chọn nhiều bằng vùng quét',()=>{setBoxMode(!boxMode);if(!boxMode)setTab(-1)},boxMode)}
  </>}
  {tab===5&&<>
- <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor="#7b8a99" value={query} onChangeText={setQuery} maxLength={60}/>
+ <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor={pal.placeholder} value={query} onChangeText={setQuery} maxLength={60}/>
  {!!query&&<View style={[s.row,{alignItems:'center'}]}><Text style={[s.small,{flex:1}]}>{filtered.length}/{bodies.length} vật thể khớp</Text>{btn('Xóa bộ lọc',()=>setQuery(''))}</View>}
  </>}
  {(tab===5||tab===9||tab===3||tab===2)&&<>
@@ -910,6 +1014,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{btn('Thuận tay trái',()=>changePrefs({...prefs,handed:flipped?'right':'left'}),flipped)}
  {btn('Chỉ chọn bằng bút',()=>changePrefs({...prefs,penOnly:!prefs.penOnly}),prefs.penOnly)}
  {btn('Ẩn giao diện',()=>{setBare(true);setTab(-1)})}</View>
+ <View style={s.row}>{(['light','dark'] as const).map(t=>btn(t==='light'?'Giao diện sáng':'Giao diện tối',()=>changePrefs({...prefs,theme:t}),prefs.theme===t))}
+ {btn('Hiện kích thước',()=>changePrefs({...prefs,dims:!prefs.dims}),prefs.dims)}</View>
+ <Text style={s.small}>Kích thước: chọn cạnh để xem chiều dài, chọn cả khối để xem ba kích thước hộp bao. Kéo trên khối định hướng ở góc trên để xoay liên tục, chạm một mặt để nhìn vuông góc.</Text>
  <Text style={s.small}>Bút: chạm để chọn, kéo để quét chọn vùng. Ngón tay: kéo để xoay, hai ngón để thu phóng. Khi bút đang tì, chạm của lòng bàn tay bị bỏ qua. Chạm hai lần chọn cả khối, nhấn giữ mở trình đơn.</Text>
  <Text style={s.small}>Phím tắt (bàn phím ngoài, khi vùng vẽ đang nhận phím): {SHORTCUT_HELP.map(([k,d])=>k+' '+d.toLowerCase()).join(' · ')}.</Text>
  <Text style={s.title}>Mặt cắt xem trước</Text>
@@ -968,23 +1075,25 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    onRename={(id,name)=>void libraryTask(async()=>{const e=await library.rename(id,name);if(id===projectId)rename(e.name)})}/></Modal>}
  {views&&<Modal visible onRequestClose={()=>setViews(undefined)}><DrawingPreview views={views} close={()=>setViews(undefined)}/></Modal>}
  <Modal transparent visible={!!pad} onRequestClose={()=>setPad(undefined)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{pad&&<CadNumpad title={labels[pad]} unit="mm" allowNegative initialValueMm={num(pad)||0} onCancel={()=>setPad(undefined)} onConfirm={v=>{setValues({...values,[pad]:String(v)});setPad(undefined)}}/>}</ScrollView></Modal>
- </View>
+ </View></InkContext.Provider>
 }
-const s=StyleSheet.create({
- float:{backgroundColor:'#ffffff',borderRadius:14,borderColor:'#dce2ea',borderWidth:StyleSheet.hairlineWidth,elevation:5,shadowColor:'#475569'},
+// Kiểu giao diện theo bảng màu; dựng sẵn cho cả hai chủ đề.
+const makeStyles=(p:Palette)=>StyleSheet.create({
+ float:{backgroundColor:p.surface,borderRadius:14,borderColor:p.border,borderWidth:StyleSheet.hairlineWidth,elevation:5,shadowColor:'#475569'},
  top:{position:'absolute',left:12,right:12,top:10,flexDirection:'row',gap:10,alignItems:'center'},
  horizontal:{flexDirection:'row',alignItems:'center',paddingHorizontal:3},
  action:{width:46,height:46,justifyContent:'center',alignItems:'center',borderRadius:10},
- caption:{width:64,height:66,gap:5},captionText:{fontSize:11,fontWeight:'600',color:'#253447'},
- chosen:{backgroundColor:'#e3f0ff'},pressed:{backgroundColor:'#cce5ff'},
+ caption:{width:64,height:66,gap:5},captionText:{fontSize:11,fontWeight:'600',color:p.ink},
+ chosen:{backgroundColor:p.chosen},pressed:{backgroundColor:p.pressed},
  project:{flexDirection:'row',alignItems:'center',paddingHorizontal:10,gap:8,minHeight:46,flexShrink:1},
  mark:{backgroundColor:blue,borderRadius:8,width:30,height:30,alignItems:'center',justifyContent:'center'},
- brand:{fontSize:17,fontWeight:'800',color:'#1c293d'},name:{flexShrink:1,maxWidth:220,fontSize:14,fontWeight:'500',color:'#4b5c71'},
+ brand:{fontSize:17,fontWeight:'800',color:p.inkStrong},name:{flexShrink:1,maxWidth:220,fontSize:14,fontWeight:'500',color:p.inkMuted},
  primary:{backgroundColor:blue,paddingHorizontal:14,minHeight:46,flexDirection:'row',alignItems:'center',borderRadius:13,gap:7,elevation:3},
  white:{fontSize:14,color:'#fff',fontWeight:'600'},
  info:{position:'absolute',bottom:16,alignSelf:'center',paddingVertical:12,paddingHorizontal:18},
- panel:{position:'absolute',overflow:'hidden'},panelHeader:{paddingLeft:16,paddingRight:4,borderBottomWidth:1,borderColor:'#e6eaf0',flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
- row:{flexDirection:'row',flexWrap:'wrap',gap:6},title:{color:'#1d2c40',fontWeight:'700',fontSize:17},small:{color:'#586b7e',fontSize:12,lineHeight:18},text:{color:'#26384e',fontSize:13,fontWeight:'500'},
- button:{backgroundColor:'#edf2f8',minHeight:44,paddingHorizontal:12,borderRadius:10,justifyContent:'center',alignItems:'center'},active:{backgroundColor:blue},
- input:{color:'#172b40',backgroundColor:'#eef3f8',fontSize:15,padding:10,minHeight:44,borderRadius:9}
+ panel:{position:'absolute',overflow:'hidden'},panelHeader:{paddingLeft:16,paddingRight:4,borderBottomWidth:1,borderColor:p.divider,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ row:{flexDirection:'row',flexWrap:'wrap',gap:6},title:{color:p.inkStrong,fontWeight:'700',fontSize:17},small:{color:p.inkMuted,fontSize:12,lineHeight:18},text:{color:p.ink,fontSize:13,fontWeight:'500'},
+ button:{backgroundColor:p.button,minHeight:44,paddingHorizontal:12,borderRadius:10,justifyContent:'center',alignItems:'center'},active:{backgroundColor:blue},
+ input:{color:p.inputInk,backgroundColor:p.input,fontSize:15,padding:10,minHeight:44,borderRadius:9}
 });
+const STYLES={light:makeStyles(LIGHT),dark:makeStyles(DARK)};

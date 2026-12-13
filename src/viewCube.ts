@@ -1,7 +1,19 @@
 import {Vector3,type Camera} from 'three';
 
-// Chiếu các mặt khối theo đúng hướng máy ảnh. Nhấn một mặt để nhìn vuông góc.
-export function createViewCube(camera:Camera, choose:(view:string)=>void){
+// Quay vị trí máy ảnh quanh điểm nhìn (trục đứng là Y của cảnh): kéo ngang đổi phương vị,
+// kéo dọc đổi độ cao, giữ khoảng cách và không lật qua đỉnh.
+export function orbitOffset(offset:[number,number,number],dx:number,dy:number,speed=.01):[number,number,number]{
+ const [x,y,z]=offset,r=Math.hypot(x,y,z);
+ if(r<1e-12)return offset;
+ const eps=.01;
+ const phi=Math.min(Math.PI-eps,Math.max(eps,Math.acos(Math.max(-1,Math.min(1,y/r)))-dy*speed));
+ const theta=Math.atan2(x,z)-dx*speed;
+ return [r*Math.sin(phi)*Math.sin(theta),r*Math.cos(phi),r*Math.sin(phi)*Math.cos(theta)];
+}
+export const CUBE_DRAG_SLOP=6;
+
+// Chiếu các mặt khối theo đúng hướng máy ảnh. Chạm một mặt để nhìn vuông góc, kéo trên khối để xoay liên tục.
+export function createViewCube(camera:Camera, choose:(view:string)=>void, rotate?:(dx:number,dy:number)=>void){
  const canvas=document.createElement('canvas');
  canvas.width=canvas.height=360;
  canvas.style.cssText='position:fixed;right:8px;top:58px;width:130px;height:130px;touch-action:none;display:none';
@@ -13,7 +25,18 @@ export function createViewCube(camera:Camera, choose:(view:string)=>void){
   ['front','Trước',0,0,1],['back','Sau',0,0,-1],
  ] as const;
  let hits:{path:Path2D;view:string}[]=[];
+ let drag:{id:number;x:number;y:number;moved:boolean}|null=null;
+ canvas.onpointerdown=e=>{drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};e.preventDefault();try{canvas.setPointerCapture(e.pointerId)}catch{}};
+ canvas.onpointermove=e=>{
+   if(!drag||drag.id!==e.pointerId||!rotate)return;
+   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+   if(!drag.moved&&Math.hypot(dx,dy)<=CUBE_DRAG_SLOP)return;
+   drag.moved=true;drag.x=e.clientX;drag.y=e.clientY;rotate(dx,dy);
+ };
+ canvas.onpointercancel=()=>{drag=null};
  canvas.onpointerup=e=>{
+   const was=drag;drag=null;
+   if(was?.moved)return;
    const r=canvas.getBoundingClientRect();
    const face=hits.find(({path})=>ctx.isPointInPath(path,(e.clientX-r.left)*360/r.width,(e.clientY-r.top)*360/r.height));
    choose(face?.view??'iso');
