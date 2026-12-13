@@ -7,6 +7,7 @@ import { sanitizeProject } from './model.ts';
 import { migrateV1ToV2 } from './cad/schema.ts';
 import { sanitizeItems, type ItemState } from './itemState.ts';
 import { sanitizeDraft, type SketchDraft } from './sketchDoc.ts';
+import { profileFromRegion, type RegionData } from './profiles.ts';
 
 export const CAD_FILE_FORMAT = 'my3d-cad';
 export const CAD_FILE_VERSION = 1;
@@ -76,6 +77,26 @@ function plane(v: unknown) {
   const p = v as Record<string, unknown>;
   return { origin: vec3(p.origin, 'Gốc mặt phẳng'), normal: vec3(p.normal, 'Pháp tuyến', true), xAxis: vec3(p.xAxis, 'Trục X mặt phẳng', true) };
 }
+// Vùng kín nhiều biên: biên ngoài hoặc đường tròn, kèm tối đa 32 lỗ đa giác.
+function regions(v: unknown) {
+  if (!Array.isArray(v) || !v.length || v.length > 32) fail('Danh sách vùng kín không hợp lệ.');
+  return (v as unknown[]).map(r => {
+    if (!isObject(r)) fail('Vùng kín không hợp lệ.');
+    const o = r as Record<string, unknown>;
+    const out: RegionData = { outer: points(o.outer, 'Biên vùng kín', 256) };
+    if (o.holes !== undefined) {
+      if (!Array.isArray(o.holes) || o.holes.length > 32) fail('Lỗ của vùng kín không hợp lệ.');
+      out.holes = (o.holes as unknown[]).map(h => points(h, 'Lỗ của vùng kín', 256));
+    }
+    if (o.oval !== undefined) {
+      if (!isObject(o.oval)) fail('Đường tròn của vùng kín không hợp lệ.');
+      const e = o.oval as Record<string, unknown>;
+      out.oval = { cx: num(e.cx, 'Tâm vùng kín'), cy: num(e.cy, 'Tâm vùng kín'), rx: positive(e.rx, 'Bán kính vùng kín'), ry: positive(e.ry, 'Bán kính vùng kín') };
+    }
+    try { profileFromRegion(out, 'kiem-tra'); } catch (e) { fail(e instanceof Error ? e.message : 'Vùng kín không hợp lệ.'); }
+    return out;
+  });
+}
 const modes = ['new', 'union', 'subtract', 'intersect'] as const;
 function options(s: Record<string, unknown>) {
   const out: { mode?: typeof modes[number]; target?: string } = {};
@@ -130,6 +151,7 @@ export function sanitizeStep(raw: unknown): Step {
       if (s.kind !== undefined) step.kind = shape(s.kind);
       if (s.symmetric !== undefined) step.symmetric = bool(s.symmetric, 'Tùy chọn đối xứng');
       if (s.z !== undefined) step.z = num(s.z, 'Cao độ');
+      if (s.regions !== undefined) step.regions = regions(s.regions);
       return step;
     }
     case 'loft': {

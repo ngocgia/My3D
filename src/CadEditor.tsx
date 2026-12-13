@@ -3,6 +3,7 @@ import type {ProjectedDrawing2D} from './cad/kernelInterface';
 import {makeProfile,type Point,type Section,type Outline} from './profiles';
 import {emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
 import {SketchPad} from './SketchPad';
+import {regionAt,regionData,regionsOf} from './sketchRegions';
 import {extendAt,mirrorStrokes,offsetStroke,patternStrokes,trimAt} from './sketchEdit';
 import {addConstraint,analyze,applicable,describe,dragPoint,removeConstraint,setDimension,suggestAxisConstraints,toggleLock,CONSTRAINT_LABELS,type SketchElement} from './sketchConstraints';
 import React,{useState,useRef,useEffect} from 'react';
@@ -243,10 +244,15 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  function constrain(c:Parameters<typeof addConstraint>[1]){if(updateDraft(d=>addConstraint(d,c)))setPicked([])}
  // Công cụ sửa nét chạm trên lưới: cắt đoạn thừa hoặc kéo dài.
- const [editTool,setEditTool]=useState<'trim'|'extend'|null>(null);
+ const [editTool,setEditTool]=useState<'trim'|'extend'|'region'|null>(null);
+ // Vùng kín tìm từ mọi nét; chọn nhiều vùng để đùn hoặc quay cùng lúc.
+ const regions=React.useMemo(()=>regionsOf(draft),[draft]);
+ const [pickedRegions,setPickedRegions]=useState<string[]>([]);
+ const chosenRegions=regions.filter(r=>pickedRegions.includes(r.key));
  const [bothSides,setBothSides]=useState(false);
  const freshId=(tag:string)=>(i:number|string)=>tag+Date.now().toString(36)+'_'+i;
  function tapEdit(at:Point,radius:number){
+   if(editTool==='region'){const r=regionAt(regions,at);if(r)setPickedRegions(k=>k.includes(r.key)?k.filter(x=>x!==r.key):[...k,r.key]);return}
    updateDraft(d=>editTool==='trim'?trimAt(d,at,radius,freshId('c')):extendAt(d,at,radius));
    setStrokeId(null);
  }
@@ -291,6 +297,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  function model(){
    const args={id:base.id,name:opNames[op],mode:current?mode:'new' as const,target:current?.bodyId};
    if(op==='loft')append({...args,type:op,sections,ruled});
+   else if((op==='extrude'||op==='revolve')&&chosenRegions.length&&!stroke&&!points.length){
+     const data=chosenRegions.slice(0,32).map(regionData);
+     append({...args,type:op,kind:'polygon',points:chosenRegions[0].outer,regions:data,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym});
+   }
    else if(!outline)return Alert.alert('Hãy chọn hoặc vẽ một hình kín làm biên dạng.');
    else if(op==='sweep')append({...args,type:op,outline,path:sweepPath});
    else append({...args,type:op,kind:outline.kind,points:outline.points,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym});
@@ -431,7 +441,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {sketch&&<SketchPad points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
    onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
    onMove={movePointConstrained} constrain={constrainMode?{picked,onPick:pickElement}:undefined}
-   tapTool={editTool?{hint:editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
+   highlight={editTool==='region'||chosenRegions.length?chosenRegions.flatMap(r=>[r.outer,...(r.holes??[])]):undefined}
+   tapTool={editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
  <View pointerEvents="box-none" style={s.top}>
    <View style={[s.float,s.horizontal,{maxWidth:width*.4}]}>
      <Pressable accessibilityRole="button" accessibilityLabel="Dự án" onPress={()=>open(6)} style={s.project}>
@@ -542,6 +553,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.small}>{profileOf(stroke)?'Nét kín này được dùng làm biên dạng khi đùn, quay hoặc lưu mặt cắt.':pathOf(stroke)?'Nét mở này được dùng làm đường dẫn khi quét.':'Nét dựng phụ không tạo vùng đùn.'} Kéo chấm tròn trên lưới để sửa.</Text>
  </>}
  <View style={s.row}>{btn('Cắt đoạn thừa',()=>{setEditTool(editTool==='trim'?null:'trim');setConstrainMode(false);setPoints([])},editTool==='trim',!draft.strokes.length)}{btn('Kéo dài',()=>{setEditTool(editTool==='extend'?null:'extend');setConstrainMode(false);setPoints([])},editTool==='extend',!draft.strokes.length)}</View>
+ <Text style={s.title}>Vùng kín ({regions.length})</Text>
+ <View style={s.row}>{btn(editTool==='region'?'Đang chọn vùng':'Chọn vùng kín',()=>{setEditTool(editTool==='region'?null:'region');setConstrainMode(false);setPoints([]);setStrokeId(null)},editTool==='region',!regions.length)}{btn('Chọn tất cả',()=>setPickedRegions(regions.map(r=>r.key)),false,!regions.length)}{btn('Bỏ chọn vùng',()=>setPickedRegions([]),false,!chosenRegions.length)}</View>
+ <Text style={s.small}>{chosenRegions.length?'Đã chọn '+chosenRegions.length+' vùng, tổng '+fmt(chosenRegions.reduce((a,r)=>a+r.areaMm2,0))+' mm²'+(chosenRegions.some(r=>r.holes)?', có lỗ':'')+'. Đùn hoặc quay sẽ dùng các vùng này.':'Các nét kín và đoạn ghép thành vòng tạo vùng kín; vòng nằm trong vòng khác thành lỗ.'}</Text>
  <Text style={s.title}>Ràng buộc</Text>
  <Text style={s.small}>{analysis.status==='empty'?'Chưa có nét đoạn thẳng, gấp khúc, đa giác hoặc đường tròn để ràng buộc.':analysis.status==='full'?'Đủ ràng buộc: hình không còn bậc tự do.':'Thiếu ràng buộc: còn '+analysis.dof+' bậc tự do.'}{analysis.constraintCount?' '+analysis.constraintCount+' ràng buộc.':''}</Text>
  <View style={s.row}>{btn(constrainMode?'Đang chọn phần tử':'Chọn để ràng buộc',()=>{setConstrainMode(!constrainMode);setEditTool(null);setPicked([]);setPoints([])},constrainMode,analysis.status==='empty')}{btn('Tự thêm ngang/đứng',()=>setAutoAxis(!autoAxis),autoAxis)}</View>
@@ -572,7 +586,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.small}>Kết quả • Đích {current.name}</Text>
  <View style={s.row}>{(['new','union','subtract','intersect'] as const).map((v,i)=>btn(['Mới','Hợp','Trừ','Giao'][i],()=>setMode(v),mode===v))}</View>
  </>}
- {btn(opNames[op],model,true,op==='loft'?sections.length<2:!valid||(op==='sweep'&&sweepPath.length<2))}
+ {btn(opNames[op],model,true,op==='loft'?sections.length<2:(op==='extrude'||op==='revolve')&&chosenRegions.length&&!stroke&&!points.length?false:!valid||(op==='sweep'&&sweepPath.length<2))}
  </>}
  {(tab===2||tab===3)&&!current&&<Text style={s.small}>Chạm một vật thể hoặc chọn trong danh sách để chỉnh sửa.</Text>}
  {tab===2&&current&&<>

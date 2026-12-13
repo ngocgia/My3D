@@ -12,6 +12,8 @@ type Props = {
   // Chế độ ràng buộc: chạm để chọn phần tử, kéo được mọi điểm.
   constrain?: {picked: SketchElement[]; onPick: (el: SketchElement | null) => void};
   // Công cụ sửa nét (cắt, kéo dài): nhận vị trí chạm và bán kính bắt theo mm.
+  // Các vòng của vùng kín đang chọn, tô viền xanh lá.
+  highlight?: Point[][];
   tapTool?: {hint: string; onTap: (at: Point, radiusMm: number) => void};
 };
 const hints: Record<StrokeKind, string> = {
@@ -28,7 +30,7 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool}: Props) {
+export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight}: Props) {
   const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
@@ -89,6 +91,7 @@ export function SketchPad({points, add, kind, params, path, draft, selected, onS
           {active && s.points.map(([x, y], i) => <View key={'p' + i} style={{position: 'absolute', left: ox + x * unit - 9, top: oy - y * unit - 9, width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: '#0b6fe0', backgroundColor: '#fff'}} />)}
         </React.Fragment>;
       })}
+      {highlight?.map((ring, k) => ring.map((p, i) => <Segment key={'g' + k + '_' + i} a={p} b={ring[(i + 1) % ring.length]} ox={ox} oy={oy} unit={unit} color="#1f9d55" width={4} />))}
       {constrain?.picked.map(el => {
         if (el.kind === 'line') { const l = linePoints(draft, el.id); return l && <Segment key={el.id} a={l[0]} b={l[1]} ox={ox} oy={oy} unit={unit} color="#f08a24" width={5} />; }
         const p = el.kind === 'point' ? pointOf(draft, el.id) : draft.strokes.find(s => s.id + '/c' === el.id)?.points[1];
