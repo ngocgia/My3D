@@ -291,7 +291,7 @@ export function serializeCadDocument(doc: CadDocument, savedAt = new Date()): st
   const steps = doc.steps.map(sanitizeStep);
   checkReferences(steps);
   const body = { format: CAD_FILE_FORMAT, version: CAD_FILE_VERSION, app: 'My3D', name: text(doc.name, 'Tên dự án', 80), unit: 'mm',
-    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined, sketch: doc.sketch?.strokes.length ? sanitizeDraft(doc.sketch) : undefined };
+    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined, sketch: doc.sketch?.strokes.length || doc.sketch?.plane ? sanitizeDraft(doc.sketch) : undefined };
   const json = JSON.stringify(body);
   if (json.length > MAX_CAD_FILE_BYTES) fail('Tệp CAD vượt giới hạn 32 MB.');
   return json;

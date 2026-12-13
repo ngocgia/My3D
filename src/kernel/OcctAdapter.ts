@@ -142,6 +142,7 @@ export class OcctAdapter implements BrepKernel {
       const result: TopologyMesh['faces'][number] = { faceId: faceId(index), faceIndex: index, startTriangle: startIndex / 3, triangleCount: indexCount / 3, surfaceType: type, areaMm2: this.k.getSurfaceArea(handle) };
       if (surface.kind === 'plane') result.planeFrame = { origin: tuple(surface.location), normal: mul(tuple(surface.normal), this.k.shapeOrientation(handle) === 'reversed' ? -1 : 1), xAxis: tuple(surface.xDirection) };
       if (surface.kind === 'cylinder' || surface.kind === 'sphere') result.radiusMm = surface.radius;
+      if (surface.kind === 'cylinder' || surface.kind === 'cone') { const d = tuple(surface.axis), l = Math.hypot(...d); if (l > 1e-12) result.axis = { origin: tuple(surface.location), direction: mul(d, 1 / l) }; }
       return result;
     });
     const wireframe = this.k.wireframe(body.handle, { source: 'triangulation', deflection: this.limits.linearDeflectionMm });
@@ -151,7 +152,10 @@ export class OcctAdapter implements BrepKernel {
       const result: TopologyMesh['edges'][number] = { edgeId: edgeId(index), edgeIndex: index,
         curveType: ['line', 'circle', 'ellipse', 'bspline'].includes(data.kind) ? data.kind as TopologyMesh['edges'][number]['curveType'] : 'other',
         lengthMm: this.k.curveLength(handle), points: wireframe.points.slice(start, start + count) };
-      if (data.kind === 'circle') result.radiusMm = data.radius;
+      if (data.kind === 'circle') {
+        result.radiusMm = data.radius;
+        result.circle = { center: tuple(data.center), axis: tuple(data.axis) };
+      }
       return result;
     });
     const bounds = this.k.getBoundingBox(body.handle, { precise: true, useTriangulation: false });

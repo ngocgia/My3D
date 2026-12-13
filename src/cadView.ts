@@ -1,3 +1,4 @@
+import { edgePlane, type ConstructItem } from './construct';
 import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
@@ -24,6 +25,32 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   const gizmo=createGizmo(group.parent??group);
   let preview:{ids:string[];xform:Xform;gizmo:boolean}|null=null;
   const upright=new THREE.Matrix4().makeRotationX(-Math.PI/2);
+  // Tách hình phụ khỏi các khối để không bắt nhầm khi chọn và không làm thay đổi khung nhìn.
+  const guides=new THREE.Group();
+  guides.rotation.x=-Math.PI/2;
+  (group.parent??group).add(guides);
+  function showGuides(items:ConstructItem[]){
+    for(const child of [...guides.children]){guides.remove(child);dispose(child)}
+    const size=Math.max(20,...bodies.map(b=>Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))));
+    for(const item of items){
+      if(item.hidden)continue;
+      if(item.kind==='axis'){
+        const o=new THREE.Vector3(...item.axis.origin),d=new THREE.Vector3(...item.axis.direction).multiplyScalar(size);
+        const g=new THREE.BufferGeometry().setFromPoints([o.clone().sub(d),o.clone().add(d)]);
+        const line=new THREE.Line(g,new THREE.LineDashedMaterial({color:0xf28b25,dashSize:size/18,gapSize:size/50,depthTest:false,depthWrite:false,transparent:true}));
+        line.computeLineDistances();line.renderOrder=4;guides.add(line);
+      }else{
+        const p=item.plane,x=new THREE.Vector3(...p.xAxis),z=new THREE.Vector3(...p.normal);
+        const g=new THREE.PlaneGeometry(size,size);
+        const face=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0x219dff,transparent:true,opacity:.15,side:THREE.DoubleSide,depthWrite:false}));
+        face.position.set(...p.origin);
+        face.setRotationFromMatrix(new THREE.Matrix4().makeBasis(x,z.clone().cross(x),z));
+        face.add(new THREE.LineSegments(new THREE.EdgesGeometry(g),new THREE.LineBasicMaterial({color:0x258ad6})));
+        guides.add(face);
+      }
+    }
+    draw();
+  }
   function applyPreview(){
     for(const [id,m] of meshes){
       if(preview&&preview.ids.includes(id)){
@@ -167,6 +194,13 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     const point=hit.object.worldToLocal(hit.point.clone());
     const result=resolvePick(b,hit.faceIndex??-1,[point.x,point.y,point.z],filter);
     if(!result){send({type:'cadPick',id:null});return}
+    const face=b.faces[result.face],edge=b.edges[result.edge],at=point.toArray();
+    const pick:PickInfo=result;
+    if(face?.surfaceType==='cylinder'&&face.axis&&face.radiusMm)pick.cylinder={axis:face.axis,radius:face.radiusMm,at};
+    if(edge){
+      try{pick.edgePlane=edgePlane(edge,at);pick.approximate=edge.curveType!=='line'&&!edge.circle}
+      catch{/* Cạnh suy biến vẫn có thể được chọn để kiểm tra. */}
+    }
     send({type:'cadPick',id:bodyId,pick:filter==='body'?undefined:result});
   }
   // Chạm hai lần: chọn cả khối dù bộ lọc đang là mặt, cạnh hay đỉnh.
@@ -218,6 +252,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
         applyPreview();
       }
+      if(msg.type==='cadGuides')showGuides(msg.items);
       if(msg.type==='cadLabels'){dimOn=!!msg.enabled;draw()}
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){

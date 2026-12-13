@@ -28,7 +28,7 @@ export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'
   // Biến đổi có tỷ lệ riêng từng trục: tỷ lệ quanh tâm, xoay X, Y, Z quanh tâm rồi dịch.
   | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean; axisRotation?:{origin:[number,number,number];direction:[number,number,number];deg:number}}) & StepFlags;
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
-export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
+export type PickInfo = {cylinder?:{axis:import('../construct.ts').Axis;radius:number;at:[number,number,number]}; edgePlane?:PlaneFrame; approximate?:boolean; bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
 
 // Mỗi lần dựng bắt đầu từ trạng thái rỗng. Chỉ nối hoặc bỏ bước ở cuối,
 // để chỉ số mặt và cạnh luôn gắn với cùng chuỗi thao tác phía trước.

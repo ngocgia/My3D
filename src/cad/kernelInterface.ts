@@ -18,6 +18,8 @@ export interface FaceTriangleRange {
   planeFrame?: PlaneFrame;
   // Nếu mặt trụ/nón/cầu, cung cấp bán kính giải tích chính xác.
   radiusMm?: number;
+  // Nếu mặt trụ hoặc nón: đường tâm (một điểm trên trục và hướng đơn vị) để dựng trục và mặt tiếp tuyến.
+  axis?: { origin: [number, number, number]; direction: [number, number, number] };
 }
 
 // Ánh xạ đường cạnh B-rep đã rời rạc hóa để chọn cạnh cho Fillet/Chamfer/đo chiều dài.
@@ -28,6 +30,7 @@ export interface EdgePolyline {
   curveType: 'line' | 'circle' | 'ellipse' | 'bspline' | 'other';
   lengthMm: number;
   radiusMm?: number;
+  circle?: { center: [number, number, number]; axis: [number, number, number] };
   // Chuỗi điểm phẳng [x0, y0, z0, x1, y1, z1, ...].
   points: Float32Array;
 }

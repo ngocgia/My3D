@@ -161,3 +161,23 @@ test('Tạo, đổi tên thư mục và chuyển dự án giữa hai thư mục'
   await again.moveToFolder(p.id, null);
   assert.equal((await again.get(p.id)).folderId, undefined);
 });
+
+test('Hình dựng phụ và mặt phác thảo theo đúng dự án sau nhân bản, ẩn và khởi động lại', async () => {
+  const storage = memory(), lib = new ProjectLibrary(storage, now);
+  const a = await lib.create('Trụ thử', [box('a')]);
+  const plane = { origin: [5, 2, 3], normal: [1, 0, 0], xAxis: [0, 0, 1] };
+  const constructs = [
+    { id: 'p', name: 'Mặt tiếp tuyến', kind: 'plane', plane, hidden: true },
+    { id: 'a', name: 'Đường tâm', kind: 'axis', axis: { origin: [1, 2, 3], direction: [0, 0, 1] } }
+  ];
+  await lib.saveItems(a.id, { bodies: {}, groups: [], constructs });
+  await lib.saveSketch(a.id, { version: 1, strokes: [], plane });
+  const b = await lib.duplicate(a.id);
+  await lib.saveItems(a.id, { bodies: {}, groups: [] });
+  await lib.saveSketch(a.id, { version: 1, strokes: [] });
+  const again = new ProjectLibrary(storage, now);
+  assert.equal((await again.loadItems(a.id)).constructs, undefined);
+  assert.equal((await again.loadSketch(a.id)).plane, undefined);
+  assert.deepEqual((await again.loadItems(b.id)).constructs, constructs);
+  assert.deepEqual((await again.loadSketch(b.id)).plane, plane);
+});

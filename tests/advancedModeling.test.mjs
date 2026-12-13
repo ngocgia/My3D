@@ -98,3 +98,56 @@ test('hợp nhiều khối công cụ, giữ khối gốc và lưu các tùy ch�
   assert.equal(back[1].second, 4); assert.equal(back[2].value2, 3); assert.deepEqual(back[2].more, [{ index: 1, ref: { dir: [0, 0, 1] } }]);
   assert.equal(back[3].outward, true); assert.equal(back[4].through, true);
 });
+
+import { axisThrough, planeIntersection, tangentPlane, edgePlane, addConstruct, setHidden, renameConstruct, removeConstruct, sanitizeConstructs } from '../src/construct.ts';
+
+test('Trục và mặt tiếp tuyến của trụ nghiêng lấy từ nhân CAD',async()=>{
+  const plane={origin:[7,2,3],normal:[0,0.6,0.8],xAxis:[1,0,0]};
+  const [b]=await k.replay([disc('e',10,{plane})]);
+  const face=b.faces.find(f=>f.surfaceType==='cylinder');
+  assert.ok(face.axis);
+  near(Math.abs(face.axis.direction[1]),0.6);
+  near(Math.abs(face.axis.direction[2]),0.8);
+  const p=tangentPlane(face.axis,face.radiusMm,[11.95,5,7]);
+  near(p.origin[0],12);near(p.origin[1],5);near(p.origin[2],7);
+  near(p.normal[0],1);
+  const edge=b.edges.find(e=>e.circle);
+  const q=edgePlane(edge,edge.circle.center.map((x,i)=>x+(i?0:5)));
+  near(Math.hypot(...q.origin.map((x,i)=>x-edge.circle.center[i])),5);
+  near(q.normal.reduce((s,x,i)=>s+x*q.xAxis[i],0),0);
+  near(q.normal.reduce((s,x,i)=>s+x*plane.normal[i],0),0);
+  const [part]=await k.replay([disc('f',4,{plane:p})]);
+  near(part.volumeMm3,40*Math.PI,1e-4);
+});
+
+test('Trục hai điểm, giao tuyến và các trường hợp suy biến',()=>{
+  const a=axisThrough([1,2,3],[1,5,7]);
+  near(a.direction[1],0.6);near(a.direction[2],0.8);
+  assert.throws(()=>axisThrough(a.origin,a.origin),/trùng/);
+  const p={origin:[2,0,0],normal:[1,0,0],xAxis:[0,1,0]};
+  const q={origin:[0,3,0],normal:[0,1,0],xAxis:[1,0,0]};
+  assert.deepEqual(planeIntersection(p,q),{origin:[2,3,0],direction:[0,0,1]});
+  assert.throws(()=>planeIntersection(p,p),/song song/);
+  assert.throws(()=>tangentPlane(a,3,a.origin),/trên trục/);
+  assert.throws(()=>edgePlane({points:[1,1,1,1,1,1]},[0,0,0]),/suy biến/);
+  const r=edgePlane({points:[0,0,0,4,0,0,4,6,0]},[3.9,3,0]);
+  assert.deepEqual(r.origin,[4,3,0]);assert.deepEqual(r.normal,[0,1,0]);
+});
+
+test('Tệp My3D giữ tên và trạng thái ẩn, xóa hình phụ không làm mất mặt phẳng của bước đùn',async()=>{
+  const axis=axisThrough([1,2,3],[1,2,4]);
+  const plane=tangentPlane(axis,4,[5,2,3]);
+  let list=addConstruct([], {kind:'axis',axis},'a');
+  list=addConstruct(list,{kind:'plane',plane},'b');
+  list=setHidden(renameConstruct(list,'b','Mặt bên'),'b',true);
+  assert.equal(sanitizeConstructs([...list,list[0],{...list[0],id:'x',axis:{...axis,direction:[0,0,0]}}]).length,2);
+  for(const steps of [[],[disc('e',4,{plane})]]){
+    const doc=parseMy3dFile(serializeCadDocument({name:'Thử',unit:'mm',steps,sketch:{version:1,strokes:[],plane},items:{groups:[],bodies:{},constructs:list}})).document;
+    assert.deepEqual(doc.sketch.plane.origin,plane.origin);
+    assert.equal(doc.items.constructs[1].name,'Mặt bên');
+    assert.equal(doc.items.constructs[1].hidden,true);
+    assert.deepEqual(doc.items.constructs[0].axis,axis);
+    doc.items.constructs=removeConstruct(doc.items.constructs,'b');
+    if(steps.length)near((await k.replay(doc.steps))[0].volumeMm3,40*Math.PI,1e-4);
+  }
+});

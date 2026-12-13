@@ -3,6 +3,7 @@ import type {ProjectedDrawing2D} from './cad/kernelInterface';
 import {makeProfile,type Point,type Section,type Outline} from './profiles';
 import {emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
 import {SketchPad} from './SketchPad';
+import {addConstruct,axisThrough,planeIntersection,tangentPlane,renameConstruct,setHidden as hideGuide,removeConstruct,type V3} from './construct';
 import {alignPlanes,boundsCenter,isIdentity,pointToPoint,type AxisRotation,type Xform} from './transformMath';
 import {angledPlane,midPlane,offsetPlane,planeLabel,planeThrough,STANDARD,type PlaneFrame} from './sketchPlane';
 import {freehandSpline,recognize,type Recognition} from './sketchRecognize';
@@ -369,6 +370,20 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  // Mặt phẳng phác thảo: mặt nhớ để dựng mặt giữa, các điểm nhập để dựng mặt qua ba điểm.
  const [rememberedPlane,setRememberedPlane]=useState<PlaneFrame|null>(null);
  const [planePts,setPlanePts]=useState<[number,number,number][]>([]);
+ const [projectId,setProjectId]=useState<string|null>(null);
+ const guides=items.constructs??[];
+ const [firstVertex,setFirstVertex]=useState<V3>();
+ const [editGuide,setEditGuide]=useState<{id:string;name:string}>();
+ useEffect(()=>{post({type:'cadGuides',items:items.constructs??[]})},[items.constructs,rawBodies]);
+ useEffect(()=>{setRememberedPlane(null);setFirstVertex(undefined);setPlanePts([]);setEditGuide(undefined);setEdgeAxis(null)},[projectId]);
+ function makeGuide(create:()=>Parameters<typeof addConstruct>[1]){
+   try{
+     const next=addConstruct(guides,create(),'p'+Date.now());
+     updateItems({...items,constructs:next});
+     statusTo('Đã thêm '+next[next.length-1].name+' vào danh sách vật thể');
+     return true;
+   }catch(e){Alert.alert('Không thể dựng',e instanceof Error?e.message:'Kiểm tra lựa chọn.');return false}
+ }
  function setSketchPlane(plane:PlaneFrame|undefined,open=false){
    if(updateDraft(d=>{const {plane:_cu,...rest}=d;return plane?{...rest,plane}:rest})&&open){setTab(1);setPoints([])}
  }
@@ -504,7 +519,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    Alert.alert(issues.length?'Đã mở, có khác biệt':'Đã mở tệp',issues.length?issues.slice(0,4).join('\n'):opened.expected?'Dựng lại khớp '+list.length+' khối với bản đã lưu.':'Đã dựng '+list.length+' khối.');
  }
  // Thư viện dự án: mỗi thao tác đọc lại danh sách để hiển thị đúng trạng thái đã lưu.
- const [projectId,setProjectId]=useState<string|null>(null);
+
  const [libraryEntries,setLibrary]=useState<ProjectEntry[]>();
  const [trashEntries,setTrash]=useState<ProjectEntry[]>([]);
  const [folders,setFolders]=useState<FolderEntry[]>([]);
@@ -891,6 +906,23 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      <View style={s.row}>{btn('Vát hai khoảng',()=>setChamfer2(!chamfer2),chamfer2)}{btn('Khoét vỏ ra ngoài',()=>setOutward(!outward),outward)}</View>
    </>;
  })()}
+ <Text style={s.title}>Hình học dựng phụ</Text>
+ <View style={s.row}>
+ {pick.cylinder&&<>
+   {btn('Trục tâm hình trụ',()=>makeGuide(()=>({kind:'axis',axis:pick.cylinder!.axis})))}
+   {btn('Mặt phẳng tiếp tuyến',()=>makeGuide(()=>{const c=pick.cylinder!;return {kind:'plane',plane:tangentPlane(c.axis,c.radius,c.at)}}))}
+ </>}
+ {pick.edgePlane&&btn('Mặt vuông góc cạnh'+(pick.approximate?' (gần đúng)':''),()=>makeGuide(()=>({kind:'plane',plane:pick.edgePlane!})))}
+ {pick.point&&btn(firstVertex?'Dựng trục qua hai điểm':'Ghi nhớ điểm đầu trục',()=>{
+   if(!firstVertex)setFirstVertex(pick.point);
+   else if(makeGuide(()=>({kind:'axis',axis:axisThrough(firstVertex,pick.point!)})))setFirstVertex(undefined)
+ })}
+ {firstVertex&&btn('Bỏ điểm đầu',()=>setFirstVertex(undefined))}
+ {pick.plane&&btn('Lưu mặt phẳng phụ',()=>makeGuide(()=>({kind:'plane',plane:pick.plane!})))}
+ {pick.plane&&rememberedPlane&&btn('Trục giao hai mặt',()=>makeGuide(()=>({kind:'axis',axis:planeIntersection(rememberedPlane,pick.plane!)})))}
+ {btn('Quản lý hình phụ ('+guides.length+')',()=>setTab(5))}
+ </View>
+ <Text style={s.small}>Chọn bộ lọc Điểm để dựng trục qua hai đỉnh. Ghi nhớ một mặt rồi chọn mặt thứ hai để dựng giao tuyến.</Text>
  {pick.plane&&<><Text style={s.title}>Kéo mặt</Text>
  <Text style={s.small}>Kéo mũi tên cam trên mặt hoặc nhập khoảng; số dương đẩy ra theo pháp tuyến, số âm lùi vào.</Text>
  {inputs('push')}
@@ -926,6 +958,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{btn(capture==='from'?'Chạm điểm nguồn…':capture==='to'?'Chạm điểm đích…':'Di chuyển điểm đến điểm',()=>capture==='from'||capture==='to'?(endCapture(),setFromPoint(null)):startCapture('from'),capture==='from'||capture==='to')}</View>
  <Text style={s.small}>Xoay quanh cạnh, căn hai mặt và đối xứng qua mặt bất kỳ</Text>
  <View style={s.row}>{btn(capture==='edge'?'Chạm một cạnh…':edgeAxis?'Đổi cạnh làm trục':'Chọn cạnh làm trục',()=>capture==='edge'?endCapture():startCapture('edge'),capture==='edge')}{edgeAxis&&btn('Bỏ trục cạnh',()=>setEdgeAxis(null))}</View>
+ {guides.map(g=>g.kind==='axis'&&<View key={g.id}>{btn('Xoay quanh '+g.name,()=>{setAlignXf(null);setEdgeAxis(g.axis)},edgeAxis===g.axis)}</View>)}
  {edgeAxis&&!alignXf&&inputs('eang')}
  <View style={s.row}>{btn(capture==='alignFrom'?'Chạm mặt cần ghép…':capture==='alignTo'?'Chạm mặt đích…':'Căn hai mặt',()=>capture==='alignFrom'||capture==='alignTo'?endCapture():(setAlignFaces({flip:alignFaces.flip}),setAlignXf(null),startCapture('alignFrom')),capture==='alignFrom'||capture==='alignTo')}
  {alignFaces.from&&alignFaces.to&&btn('Đảo hướng',()=>{const flip=!alignFaces.flip;setAlignFaces({...alignFaces,flip});const r=alignPlanes(alignFaces.from!,alignFaces.to!,flip);setAlignXf(r);const f=(n:number)=>String(Number(n.toFixed(4)));setValues(v=>({...v,x:f(r.translation[0]),y:f(r.translation[1]),z:f(r.translation[2])}))},alignFaces.flip)}
@@ -1026,6 +1059,23 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{PICK_FILTERS.map(f=><View key={f}>{btn(PICK_FILTER_LABELS[f],()=>setPickFilter(f),pickFilter===f)}</View>)}</View>
  {tab===5&&btn(boxMode?'Tắt chọn vùng':'Chọn nhiều bằng vùng quét',()=>{setBoxMode(!boxMode);if(!boxMode)setTab(-1)},boxMode)}
  </>}
+ {tab===5&&guides.length>0&&<>
+ <Text style={s.title}>Hình học dựng phụ</Text>
+ <Text style={s.small}>Mỗi bước lưu riêng vị trí trục hoặc mặt phẳng khi sử dụng. Ẩn hay xóa hình phụ vẫn giữ nguyên các bước đã tạo.</Text>
+ {guides.map(g=><View key={g.id}>
+ <Text style={s.text}>{g.name}{g.hidden?' (ẩn)':''}</Text>
+ <View style={s.row}>
+ {g.kind==='plane'?btn('Phác thảo',()=>setSketchPlane(g.plane,true)):btn('Dùng làm trục xoay',()=>{setAlignXf(null);setEdgeAxis(g.axis);setTab(3)})}
+ {btn(g.hidden?'Hiện':'Ẩn',()=>updateItems({...items,constructs:hideGuide(guides,g.id,!g.hidden)}))}
+ {btn('Đổi tên',()=>setEditGuide({id:g.id,name:g.name}))}
+ {btn('Xóa',()=>Alert.alert('Xóa '+g.name+'?',undefined,[{text:'Hủy'},{text:'Xóa',onPress:()=>updateItems({...items,constructs:removeConstruct(guides,g.id)})}]))}
+ </View>
+ {editGuide?.id===g.id&&<>
+ <TextInput accessibilityLabel="Tên hình dựng phụ" style={s.input} value={editGuide.name} maxLength={80} onChangeText={name=>setEditGuide({id:g.id,name})}/>
+ <View style={s.row}>{btn('Lưu tên',()=>{updateItems({...items,constructs:renameConstruct(guides,g.id,editGuide.name)});setEditGuide(undefined)},true,!editGuide.name.trim())}{btn('Hủy',()=>setEditGuide(undefined))}</View>
+ </>}
+ </View>)}
+ </>}
  {tab===5&&<>
  <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor={pal.placeholder} value={query} onChangeText={setQuery} maxLength={60}/>
  {!!query&&<View style={[s.row,{alignItems:'center'}]}><Text style={[s.small,{flex:1}]}>{filtered.length}/{bodies.length} vật thể khớp</Text>{btn('Xóa bộ lọc',()=>setQuery(''))}</View>}
@@ -1121,7 +1171,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.small}>{status}</Text>
  <Pressable style={s.button} disabled={busy&&!initial} onPress={close}><Text style={s.text}>Mở chế độ cơ bản</Text></Pressable>
  <Text style={s.title}>Tệp My3D đầy đủ CAD</Text>
- <View style={s.row}>{btn('Lưu tệp My3D',()=>void saveCadFile(),true,!steps.length)}{btn('Mở tệp My3D',()=>void openCadFile())}</View>
+ <View style={s.row}>{btn('Lưu tệp My3D',()=>void saveCadFile(),true,!steps.length&&!guides.length&&!draft.strokes.length&&!draft.plane)}{btn('Mở tệp My3D',()=>void openCadFile())}</View>
  <Text style={s.small}>Tệp lưu tên, đơn vị mm, toàn bộ bước lịch sử và dữ liệu nhập để dựng lại ngoại tuyến. Mở tệp tạo dự án mới; tệp hỏng không làm thay đổi dự án đang mở.</Text>
  <Text style={s.title}>Dự án khác</Text>
  <View style={s.row}>{btn('Dự án mới',()=>void newProject())}{btn('Chép từ bản cơ bản',()=>void newProject(imported()),false,project.solids.length>128)}</View>

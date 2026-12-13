@@ -1,5 +1,6 @@
 // Trạng thái quản lý vật thể theo dự án: tên riêng, ẩn hiện, khóa và nhóm.
 // Gắn theo mã khối ổn định do bước lịch sử sinh ra, nên còn nguyên qua dựng lại và hoàn tác.
+import { sanitizeConstructs, type ConstructItem } from './construct.ts';
 import type { Step } from './kernel/replay';
 
 export type BodyMeta = { name?: string; hidden?: boolean; locked?: boolean; groupId?: string };
@@ -7,7 +8,7 @@ export type GroupMeta = { id: string; name: string; hidden?: boolean };
 // Góc nhìn đã lưu: vị trí máy quay, điểm nhìn, độ phóng (phép chiếu song song) và loại phép chiếu.
 export type SavedView = { id: string; name: string; position: [number, number, number]; target: [number, number, number]; zoom: number; flat: boolean };
 // variables: biến tham số dùng chung của dự án (tên và biểu thức), lưu cùng dự án và trong tệp.
-export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[]; views?: SavedView[]; variables?: { name: string; expr: string }[] };
+export type ItemState = { bodies: Record<string, BodyMeta>; groups: GroupMeta[]; constructs?: ConstructItem[]; views?: SavedView[]; variables?: { name: string; expr: string }[] };
 export const MAX_VIEWS = 16;
 export const MAX_ITEM_ENTRIES = 512;
 export const MAX_GROUPS = 64;
@@ -21,6 +22,8 @@ export function sanitizeItems(value: unknown): ItemState {
   const out = emptyItems();
   if (!value || typeof value !== 'object') return out;
   const v = value as { bodies?: unknown; groups?: unknown; views?: unknown; variables?: unknown };
+  const constructs = sanitizeConstructs((value as { constructs?: unknown }).constructs);
+  if (constructs.length) out.constructs = constructs;
   if (Array.isArray(v.variables)) for (const raw of v.variables.slice(0, 64)) {
     const r = raw as Record<string, unknown> | null;
     if (!r || typeof r.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(r.name) || typeof r.expr !== 'string' || !r.expr.trim() || r.expr.length > 200) continue;
