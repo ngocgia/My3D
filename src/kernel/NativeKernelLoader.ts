@@ -1,6 +1,7 @@
 import { Asset } from 'expo-asset';
-import { File, FileMode } from 'expo-file-system';
-import { encodeBase64, MAX_KERNEL_BYTES, TRANSFER_CHUNK_BYTES } from './transfer';
+import { File } from 'expo-file-system';
+import { readAsStringAsync, EncodingType } from 'expo-file-system/legacy';
+import { MAX_KERNEL_BYTES, TRANSFER_CHUNK_BYTES } from './transfer';
 
 type LoaderMessage =
   | { type: 'kernelStart'; token: string; byteLength: number }
@@ -29,7 +30,6 @@ export class NativeKernelLoader {
     this.active = true;
     this.token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const token = this.token;
-    let handle: ReturnType<File['open']> | null = null;
     try {
       const asset = Asset.fromModule(require('../../assets/kernel/occt-wasm.wasm'));
       await asset.downloadAsync();
@@ -39,16 +39,18 @@ export class NativeKernelLoader {
       const byteLength = file.size;
       if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > MAX_KERNEL_BYTES) throw Error('Tệp công cụ dựng hình không hợp lệ.');
       await this.packet({ type: 'kernelStart', token, byteLength }, -1);
-      handle = file.open(FileMode.ReadOnly);
       let offset = 0, index = 0;
       while (offset < byteLength) {
         if (this.token !== token) throw Error('Đã dừng nạp công cụ dựng hình.');
-        const chunk = await handle.readBytes(Math.min(TRANSFER_CHUNK_BYTES, byteLength - offset));
-        if (!chunk.length) throw Error('Tệp công cụ dựng hình chưa đầy đủ.');
-        await this.packet({ type: 'kernelChunk', token, index, encoded: encodeBase64(chunk) }, index);
-        offset += chunk.length; index++; this.progress(offset / byteLength);
+        const length = Math.min(TRANSFER_CHUNK_BYTES, byteLength - offset);
+        // Android đọc và mã hóa từng đoạn, tránh ghép hàng triệu ký tự trong luồng giao diện.
+        const encoded = await readAsStringAsync(file.uri, {encoding: EncodingType.Base64, position: offset, length});
+        if (this.token !== token) throw Error('Đã dừng nạp công cụ dựng hình.');
+        if (encoded.length !== 4*Math.ceil(length/3)) throw Error('Tệp công cụ dựng hình chưa đầy đủ.');
+        await this.packet({ type: 'kernelChunk', token, index, encoded }, index);
+        offset += length; index++; this.progress(offset / byteLength);
       }
-    } finally { handle?.close(); this.active = false; }
+    } finally { this.active = false; }
   }
   cancel() {
     if (this.waiting) { clearTimeout(this.waiting.timer); this.waiting.reject(Error('Đã dừng nạp công cụ dựng hình.')); this.waiting = null; }

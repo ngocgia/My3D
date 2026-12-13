@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { KernelBridge } from './kernel/bridge';
 import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
@@ -45,9 +48,8 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#b0ffea',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
       }
       if(edge){
-        const g=new THREE.BufferGeometry();
-        g.setAttribute('position',new THREE.BufferAttribute(edge.points,3));
-        const line=new THREE.Line(g,new THREE.LineBasicMaterial({color:'#ff9900',depthTest:false}));
+        const g=new LineGeometry().setPositions(edge.points);
+        const line=new Line2(g,new LineMaterial({color:'#ff9900',linewidth:4,depthTest:false}));
         line.renderOrder=2;m.add(line);
       }
     }
@@ -103,3 +105,4 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   }
   return {receive,pick,get active(){return active}};
 }
+

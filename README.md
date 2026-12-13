@@ -27,7 +27,7 @@ Nhấn **Mở CAD**. Lần đầu ứng dụng chép các khối cơ bản vào 
 
 - Bản CAD dùng OpenCASCADE qua occt-wasm 5.27.0, trục Z hướng lên, đơn vị mm. Thông tin nguồn và giấy phép nằm tại licenses/occt-wasm.
 - Chạm mặt cần chỉnh gần cạnh muốn bo hoặc vát. Mặt sáng và cạnh màu cam cho biết lựa chọn. Kiểm tra lựa chọn trước khi áp dụng. Để trừ hai khối, chọn khối đích rồi chọn khối công cụ trong Sửa khối.
-- Phác thảo bằng tọa độ đa giác. Đùn trên XY, quay trên XZ. Chưa có vẽ tay tự do, Sweep, Loft, IGES hay bản vẽ kỹ thuật hoàn chỉnh.
+- Phác thảo bằng cách chạm các đỉnh trên lưới 1, 5, 10 hoặc 25 mm hoặc nhập tọa độ đa giác. Đùn trên XY, quay trên XZ. Chưa có vẽ tay tự do, Sweep, Loft, IGES hay bản vẽ kỹ thuật hoàn chỉnh.
 - Lịch sử tự lưu riêng trên máy. Có thể quay lại một bước, làm lại hoặc sửa độ dịch của phép biến đổi cuối. Mỗi lần dựng lại chạy từ đầu để tránh cộng dồn phép biến đổi. Khi thay bản CAD, lịch sử cũ bị thay thế. Tệp xuất chỉ chứa hình học.
 - Nhập STEP, BREP nhị phân và STL tối đa 512 KB mỗi tệp. STL là lưới, không khôi phục mặt giải tích. Xuất tối đa 32 MB. Giới hạn 256 bước, 128 khối và 300.000 tam giác hiển thị. Các giới hạn chưa bảo đảm tương thích mọi máy RAM 4 GB.
 

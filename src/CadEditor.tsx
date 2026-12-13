@@ -1,3 +1,4 @@
+import {SketchPad} from './SketchPad';
 import React,{useState,useRef,useEffect} from 'react';
 import {View,ScrollView,Text,Pressable,TextInput,Alert,Modal,useWindowDimensions,StyleSheet} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
@@ -42,6 +43,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const current=bodies.find(b=>b.bodyId===selected);
  const imported=()=>migrateV1ToV2(project).features.filter((f):f is Extract<Step,{type:'primitive'}>=>f.type==='primitive');
  const [initial,init]=useState(true);
+ const alive=useRef(true);
+ useEffect(()=>{alive.current=true;return ()=>{alive.current=false}},[]);
  useEffect(()=>()=>loader.current?.cancel(),[]);
  useEffect(()=>{post({type:'cadSelect',id:selected,pick})},[selected,pick,bodies]);
  function build(next:Step[],redo:Step[]=[],save=true){
@@ -72,12 +75,22 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
          select(list.find(b=>!bodies.some(old=>old.bodyId===b.bodyId))?.bodyId??list.find(b=>b.bodyId===selected)?.bodyId??list.at(-1)?.bodyId??'');
          if(initial||list.some(b=>!bodies.some(old=>old.bodyId===b.bodyId)))post({type:'view',view:'iso'});
+         if(next.save&&next.steps.length>steps.length&&['extrude','revolve'].includes(next.steps.at(-1)?.type??''))setTab(2);
          init(false);
          if(next.save)await AsyncStorage.setItem(key,JSON.stringify(next.steps));
          statusTo('Đã lưu bản CAD trên máy');lock(false);break;
        }
        case 'cadLost':case 'error':error(m.message,true);break;
-       case 'cadError':error(m.message,initial);break;
+       case 'cadError':
+         if(initial){
+           pending.current=null;lock(false);fail(true);statusTo(m.message);
+           Alert.alert('Không thể mở bản CAD',m.message,[{text:'Đóng',onPress:close},{text:'Mở bản trống',onPress:async()=>{
+             const raw=await AsyncStorage.getItem(key);
+             if(raw)await AsyncStorage.setItem(key+'.backup',raw);
+             fail(false);build([]);
+           }}]);
+         }else error(m.message);
+         break;
        case 'fileStart':transfer.current={bytes:new BinaryReceiver(m.length),ext:m.format};break;
        case 'fileChunk':{
          const t=transfer.current;
@@ -90,7 +103,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          }break;
        }
      }
-   }catch{error(initial?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial)}
+   }catch{if(alive.current)error(initial?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial)}
  }
  function btn(label:string,action:()=>void,active=false,disabled=false){
    return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45}]}><Text style={[s.text,active&&{color:'#071e28',fontWeight:'700'}]}>{label}</Text></Pressable>
@@ -136,8 +149,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:'#111d2c'}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
  <View style={{position:'absolute',top:8,left:8,right:8}}><ScrollView horizontal contentContainerStyle={{gap:5}}>{Object.entries({iso:'Vừa khung',top:'Trên',front:'Trước',right:'Phải',left:'Trái',bottom:'Dưới',back:'Sau'}).map(([view,name])=>btn(name,()=>post({type:'view',view})))}</ScrollView></View>
  <Text pointerEvents="none" style={[s.small,{position:'absolute',bottom:10,left:12,backgroundColor:'#101d2de0',padding:8}]}>{current?current.name+'   •   '+fmt(current.volumeMm3)+' mm³   •   '+fmt(current.surfaceAreaMm2)+' mm²':'Chọn khối hoặc tạo hình mới'} </Text>
+ {tab===1&&<SketchPad points={points} add={p=>setPoints(prev=>[...prev,p])}/>}
  </View>
- <ScrollView style={{backgroundColor:'#101d2d',width:portrait?'100%':326,...(portrait?{maxHeight:height*.46}:{})}} contentContainerStyle={{padding:12,gap:10}} keyboardShouldPersistTaps="handled">
+ <ScrollView style={{backgroundColor:'#101d2d',flexGrow:0,flexShrink:0,width:portrait?'100%':326,...(portrait?{maxHeight:height*.46}:{})}} contentContainerStyle={{padding:12,gap:10}} keyboardShouldPersistTaps="handled">
  <View style={s.row}>{tabs.map((t,i)=>btn(t,()=>setTab(i),i===tab))}</View>
  <Text style={s.title}>{tabs[tab]}   /   mm</Text>
  {tab===0&&<>
