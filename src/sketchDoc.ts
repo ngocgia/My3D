@@ -3,16 +3,17 @@
 import { makeProfile, outlinePoints, type Outline, type Point, type Shape2D } from './profiles.ts';
 import type { SketchConstraint } from './cad/sketch.ts';
 
-export type StrokeKind = 'line' | 'polyline' | Shape2D | 'arc3' | 'arcCenter' | 'rectCenter' | 'rect3' | 'regular' | 'slot';
+export type StrokeKind = 'line' | 'polyline' | Shape2D | 'arc3' | 'arcCenter' | 'rectCenter' | 'rect3' | 'regular' | 'slot' | 'spline' | 'bezier';
 // params: sweepDeg cho cung theo tâm (dương ngược chiều kim đồng hồ), sides cho đa giác đều, width cho rãnh.
 export type StrokeParams = { sweepDeg?: number; sides?: number; width?: number };
 export type Stroke = { id: string; kind: StrokeKind; points: Point[]; construction?: boolean; params?: StrokeParams };
 // constraints dùng mã phần tử: điểm `nét:chỉ số`, đoạn `nét/e chỉ số`, đường tròn `nét/c`. locked là các điểm bị khóa.
 export type SketchDraft = { version: 1; strokes: Stroke[]; constraints?: SketchConstraint[]; locked?: string[] };
 export const STROKE_LABELS: Record<StrokeKind, string> = { line: 'Đoạn thẳng', polyline: 'Đường gấp khúc', polygon: 'Đa giác', rectangle: 'Chữ nhật', circle: 'Tròn', ellipse: 'Elip',
-  arc3: 'Cung ba điểm', arcCenter: 'Cung theo tâm', rectCenter: 'Chữ nhật từ tâm', rect3: 'Chữ nhật ba điểm', regular: 'Đa giác đều', slot: 'Rãnh' };
+  arc3: 'Cung ba điểm', arcCenter: 'Cung theo tâm', rectCenter: 'Chữ nhật từ tâm', rect3: 'Chữ nhật ba điểm', regular: 'Đa giác đều', slot: 'Rãnh', spline: 'Spline', bezier: 'Đường cong điều khiển' };
 const ARC_SEGMENTS = 48;
-const OPEN_KINDS: StrokeKind[] = ['line', 'polyline', 'arc3', 'arcCenter'];
+const OPEN_KINDS: StrokeKind[] = ['line', 'polyline', 'arc3', 'arcCenter', 'spline', 'bezier'];
+export const MAX_SPLINE_POINTS = 64;
 
 // Cung qua ba điểm: tâm là giao hai trung trực; báo lỗi khi ba điểm thẳng hàng.
 export function arcThroughPoints(a: Point, b: Point, c: Point): { center: Point; radius: number; startDeg: number; sweepDeg: number } {
@@ -63,8 +64,37 @@ function derivedVertices(kind: StrokeKind, points: Point[], params: StrokeParams
       const t = Math.atan2(dy, dx) * 180 / Math.PI, r = w / 2;
       return [...arcPoints(b, r, t - 90, 180, 32), ...arcPoints(a, r, t + 90, 180, 32)];
     }
+    case 'spline': return splinePoints(points);
+    case 'bezier': {
+      // Đường cong bậc ba: hai đầu cố định, hai điểm giữa là tay nắm điều khiển độ cong.
+      const [a, b, c, d] = points;
+      return Array.from({ length: 49 }, (_, i) => { const t = i / 48, u = 1 - t; return [u * u * u * a[0] + 3 * u * u * t * b[0] + 3 * u * t * t * c[0] + t * t * t * d[0], u * u * u * a[1] + 3 * u * u * t * b[1] + 3 * u * t * t * c[1] + t * t * t * d[1]] as Point; });
+    }
     default: return points;
   }
+}
+// Spline Catmull-Rom hướng tâm đi qua mọi điểm (không tạo vòng xoắn khi điểm dày thưa không đều).
+// Được lấy mẫu thành đường gấp khúc 16 đoạn mỗi nhịp, chưa phải NURBS giải tích.
+function splinePoints(points: Point[]): Point[] {
+  const n = points.length;
+  for (let i = 1; i < n; i++) if (Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]) < 1e-9) throw Error('Hai điểm liền nhau của spline trùng nhau.');
+  if (n === 2) return points;
+  const ext = (a: Point, b: Point): Point => [2 * a[0] - b[0], 2 * a[1] - b[1]];
+  const P = [ext(points[0], points[1]), ...points, ext(points[n - 1], points[n - 2])];
+  const out: Point[] = [points[0]];
+  for (let i = 1; i < n; i++) {
+    const [p0, p1, p2, p3] = [P[i - 1], P[i], P[i + 1], P[i + 2]];
+    const knot = (a: Point, b: Point) => Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1]));
+    const t0 = 0, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
+    const mix = (a: Point, b: Point, ta: number, tb: number, t: number): Point => { const w = (tb - t) / (tb - ta), v = (t - ta) / (tb - ta); return [w * a[0] + v * b[0], w * a[1] + v * b[1]]; };
+    for (let k = 1; k <= 16; k++) {
+      const t = t1 + (t2 - t1) * k / 16;
+      const a1 = mix(p0, p1, t0, t1, t), a2 = mix(p1, p2, t1, t2, t), a3 = mix(p2, p3, t2, t3, t);
+      const b1 = mix(a1, a2, t0, t2, t), b2 = mix(a2, a3, t1, t3, t);
+      out.push(k === 16 ? p2 : mix(b1, b2, t1, t2, t));
+    }
+  }
+  return out;
 }
 export function previewVertices(kind: StrokeKind, points: Point[], params?: StrokeParams): Point[] {
   if (!isComplete(kind, points)) return points;
@@ -76,9 +106,9 @@ const LIMIT = 100000;
 export const emptyDraft = (): SketchDraft => ({ version: 1, strokes: [] });
 
 // Số điểm tối thiểu để nét hợp lệ; đoạn thẳng có đúng hai điểm.
-export function requiredPoints(kind: StrokeKind): number { return kind === 'polygon' || kind === 'arc3' || kind === 'rect3' ? 3 : 2; }
+export function requiredPoints(kind: StrokeKind): number { return kind === 'bezier' ? 4 : kind === 'polygon' || kind === 'arc3' || kind === 'rect3' ? 3 : 2; }
 // Số điểm định nghĩa tối đa; nét đa giác và gấp khúc nhận nhiều điểm.
-export function maxPoints(kind: StrokeKind): number { return kind === 'polygon' || kind === 'polyline' ? MAX_STROKE_POINTS : requiredPoints(kind); }
+export function maxPoints(kind: StrokeKind): number { return kind === 'polygon' || kind === 'polyline' ? MAX_STROKE_POINTS : kind === 'spline' ? MAX_SPLINE_POINTS : requiredPoints(kind); }
 export function isComplete(kind: StrokeKind, points: Point[]): boolean {
   return points.length >= requiredPoints(kind) && points.length <= maxPoints(kind);
 }
@@ -93,7 +123,7 @@ export function validateStroke(stroke: Stroke): string | null {
     const p = stroke.params;
     if (!p || typeof p !== 'object' || Object.entries(p).some(([k, v]) => !['sweepDeg', 'sides', 'width'].includes(k) || typeof v !== 'number' || !Number.isFinite(v))) return 'Tham số nét không hợp lệ.';
   }
-  if (['arc3', 'arcCenter', 'rectCenter', 'rect3', 'regular', 'slot'].includes(stroke.kind)) {
+  if (['arc3', 'arcCenter', 'rectCenter', 'rect3', 'regular', 'slot', 'spline', 'bezier'].includes(stroke.kind)) {
     let pts: Point[];
     try { pts = derivedVertices(stroke.kind, stroke.points, stroke.params); } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
     if (isClosed(stroke)) { try { makeProfile({ kind: 'polygon', points: pts }, stroke.id); } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; } }

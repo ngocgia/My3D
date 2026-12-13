@@ -3,6 +3,7 @@ import type {ProjectedDrawing2D} from './cad/kernelInterface';
 import {makeProfile,type Point,type Section,type Outline} from './profiles';
 import {emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
 import {SketchPad} from './SketchPad';
+import {freehandSpline,recognize,type Recognition} from './sketchRecognize';
 import {regionAt,regionData,regionsOf} from './sketchRegions';
 import {extendAt,mirrorStrokes,offsetStroke,patternStrokes,trimAt} from './sketchEdit';
 import {addConstraint,analyze,applicable,describe,dragPoint,removeConstraint,setDimension,suggestAxisConstraints,toggleLock,CONSTRAINT_LABELS,type SketchElement} from './sketchConstraints';
@@ -244,6 +245,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  function constrain(c:Parameters<typeof addConstraint>[1]){if(updateDraft(d=>addConstraint(d,c)))setPicked([])}
  // Công cụ sửa nét chạm trên lưới: cắt đoạn thừa hoặc kéo dài.
+ // Vẽ tay: nét vừa vẽ và gợi ý nhận dạng, người dùng nhận hoặc giữ nét tay.
+ const [freehand,setFreehand]=useState(false);
+ const [suggestion,setSuggestion]=useState<{rec:Recognition;raw:Point[]}|null>(null);
+ function acceptSuggestion(keepInk:boolean){
+   const rec=keepInk&&suggestion?freehandSpline(suggestion.raw):suggestion?.rec;
+   if(rec)commitStroke(rec.points,rec.kind);
+   setSuggestion(null);
+ }
  const [editTool,setEditTool]=useState<'trim'|'extend'|'region'|null>(null);
  // Vùng kín tìm từ mọi nét; chọn nhiều vùng để đùn hoặc quay cùng lúc.
  const regions=React.useMemo(()=>regionsOf(draft),[draft]);
@@ -441,6 +450,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {sketch&&<SketchPad points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
    onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
    onMove={movePointConstrained} constrain={constrainMode?{picked,onPick:pickElement}:undefined}
+   onFreehand={freehand&&!drawingPath?raw=>{const rec=recognize(raw);if(rec)setSuggestion({rec,raw})}:undefined}
    highlight={editTool==='region'||chosenRegions.length?chosenRegions.flatMap(r=>[r.outer,...(r.holes??[])]):undefined}
    tapTool={editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
  <View pointerEvents="box-none" style={s.top}>
@@ -520,8 +530,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {tab===1&&<>
  <View style={s.row}>{(['extrude','revolve','sweep','loft'] as const).map((v,i)=>btn(['Đùn','Quay','Quét','Nối tầng'][i],()=>{setOp(v);drawPath(false)},op===v))}</View>
  {op==='sweep'&&<View style={s.row}>{btn('1. Mặt cắt',()=>drawPath(false),!drawingPath)}{btn('2. Đường dẫn',()=>drawPath(true),drawingPath,!valid)}</View>}
- {!drawingPath&&<View style={s.row}>{(['line','polyline','arc3','arcCenter','polygon','rectangle','rectCenter','rect3','regular','circle','ellipse','slot'] as const).map(k=><View key={k}>{btn(STROKE_LABELS[k],()=>{setEditTool(null);setConstrainMode(false);if(kind!==k){setKind(k);setPoints([])}},kind===k)}</View>)}</View>}
- <Text style={s.small}>{drawingPath?'Vẽ đường gấp khúc XZ từ gốc. Mặt cắt vuông góc đoạn đầu, nên đặt tâm tại (0, 0).':kind==='line'?'Chọn hai điểm. Đoạn thẳng được lưu ngay thành một nét.':kind==='polyline'?'Chọn các điểm rồi Lưu nét để kết thúc, không nối hai đầu.':kind==='circle'?'Chọn tâm và một điểm trên đường tròn.':kind==='ellipse'?'Chọn tâm và góc khung bao elip.':kind==='rectangle'?'Chọn hai góc đối diện.':'Chọn tối thiểu ba đỉnh trên lưới.'}</Text>
+ {!drawingPath&&<View style={s.row}>{(['line','polyline','arc3','arcCenter','spline','bezier','polygon','rectangle','rectCenter','rect3','regular','circle','ellipse','slot'] as const).map(k=><View key={k}>{btn(STROKE_LABELS[k],()=>{setEditTool(null);setFreehand(false);setConstrainMode(false);if(kind!==k){setKind(k);setPoints([])}},kind===k)}</View>)}</View>}
+ <Text style={s.small}>{drawingPath?'Vẽ đường gấp khúc XZ từ gốc. Mặt cắt vuông góc đoạn đầu, nên đặt tâm tại (0, 0).':kind==='line'?'Chọn hai điểm. Đoạn thẳng được lưu ngay thành một nét.':kind==='polyline'?'Chọn các điểm rồi Lưu nét để kết thúc, không nối hai đầu.':kind==='circle'?'Chọn tâm và một điểm trên đường tròn.':kind==='ellipse'?'Chọn tâm và góc khung bao elip.':kind==='rectangle'?'Chọn hai góc đối diện.':kind==='spline'?'Chọn từ 2 đến 64 điểm đường cong đi qua rồi Lưu nét.':kind==='bezier'?'Chọn điểm đầu, hai tay nắm và điểm cuối. Kéo tay nắm để đổi độ cong.':'Chọn tối thiểu ba đỉnh trên lưới.'}</Text>
  {drawingPath||op==='revolve'?inputs('px','pz'):inputs('px','py')}
  <View style={s.row}>
  {btn('Thêm điểm',()=>addPoint(pair),false,!pair.every(Number.isFinite)||full)}
@@ -532,7 +542,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {!drawingPath&&kind==='regular'&&inputs('count')}
  {!drawingPath&&kind==='arcCenter'&&<>{inputs('turn')}<Text style={s.small}>Góc dương quay ngược chiều kim đồng hồ, góc âm quay theo chiều kim đồng hồ.</Text></>}
  {!drawingPath&&kind==='slot'&&inputs('slotw')}
- {!drawingPath&&kind!=='line'&&btn('Lưu nét vào phác thảo',()=>commitStroke(),false,!isComplete(kind,points))}
+ {!drawingPath&&kind!=='line'&&!freehand&&btn('Lưu nét vào phác thảo',()=>commitStroke(),false,!isComplete(kind,points))}
+ {!drawingPath&&btn(freehand?'Đang vẽ tay':'Vẽ tay và nhận dạng',()=>{setFreehand(!freehand);setSuggestion(null);setEditTool(null);setConstrainMode(false);setPoints([])},freehand)}
+ {suggestion&&<><Text style={s.text}>Nhận dạng: {suggestion.rec.label}</Text>
+ <View style={s.row}>{btn('Nhận gợi ý',()=>acceptSuggestion(false),true)}{suggestion.rec.kind!=='spline'&&btn('Giữ nét tay',()=>acceptSuggestion(true))}{btn('Bỏ',()=>setSuggestion(null))}</View></>}
  {!drawingPath&&<>
  <Text style={s.title}>Các nét đã lưu ({draft.strokes.length})</Text>
  {!draft.strokes.length&&<Text style={s.small}>Nét đã lưu được giữ khi đóng ứng dụng và sửa được từng nét.</Text>}
