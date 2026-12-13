@@ -19,13 +19,14 @@ import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
 import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
+import {emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
 const library=new ProjectLibrary(AsyncStorage);
 const source={html:viewportHtml};
 const defaults={offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
 type Field=keyof typeof defaults;
-type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[]};
+type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[];items?:ItemState};
 type Target={id:string;name:string};
 // projectId là dự án nhận kết quả lưu; opened tạo dự án mới chỉ khi dựng thành công.
 type Change={steps:Step[];future:Step[];save:boolean;projectId:string|null;opened?:Opened;switchTo?:Target};
@@ -43,7 +44,6 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const web=useRef<WebView<object>>(null);
  const seq=useRef(0);
  function post(msg:object){web.current?.postMessage(JSON.stringify({...msg,seq:++seq.current}))}
- const [hidden,hide]=useState<string[]>([]);
  const [flat,setFlat]=useState(false);
  const [cut,setCut]=useState({enabled:false,axis:2,reverse:false,offset:0});
  useEffect(()=>{post({type:'section',...cut})},[cut]);
@@ -52,7 +52,15 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [progress,progressTo]=useState(0);
  const [busy,lock]=useState(true), [lost,fail]=useState(false);
  const [steps,setSteps]=useState<Step[]>([]),[future,setFuture]=useState<Step[]>([]);
- const [bodies,setBodies]=useState<Summary[]>([]);
+ const [rawBodies,setBodies]=useState<Summary[]>([]);
+ // Thiết lập vật thể của dự án (tên riêng, ẩn, khóa, nhóm), lưu cùng dự án.
+ const [items,setItems]=useState<ItemState>(emptyItems);
+ const [isolated,isolate]=useState<string|null>(null);
+ const bodies=React.useMemo(()=>rawBodies.map(b=>({...b,name:displayName(items,b)})),[rawBodies,items]);
+ const hidden=React.useMemo(()=>{
+   const ids=rawBodies.map(b=>b.bodyId),own=hiddenIds(items,ids);
+   return isolated?ids.filter(id=>id!==isolated||own.includes(id)):own;
+ },[rawBodies,items,isolated]);
  const [selected,select]=useState(''),[tool,setTool]=useState('');
  const [pick,setPick]=useState<PickInfo>();
  const [tab,setTab]=useState(-1),[values,setValues]=useState(defaults),[pad,setPad]=useState<Field>();
@@ -101,7 +109,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          const next=pending.current;if(!next)return;
          pending.current=null;
          const list:Summary[]=m.bodies;
-         hide([]);setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
+         isolate(null);setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
          select(list.find(b=>!bodies.some(old=>old.bodyId===b.bodyId))?.bodyId??list.find(b=>b.bodyId===selected)?.bodyId??list.at(-1)?.bodyId??'');
          if(initial||list.some(b=>!bodies.some(old=>old.bodyId===b.bodyId)))post({type:'view',view:'iso'});
          if(tab!==4)setTab(-1);
@@ -112,8 +120,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          if(next.opened){
            const entry=await library.create(next.opened.name,next.steps);
            setProjectId(entry.id);rename(entry.name);owner=entry.id;
+           const opened=next.opened.items??emptyItems();setItems(opened);await library.saveItems(entry.id,opened);
          }else{
-           if(next.switchTo){setProjectId(next.switchTo.id);rename(next.switchTo.name);await library.setActive(next.switchTo.id)}
+           if(next.switchTo){setProjectId(next.switchTo.id);rename(next.switchTo.name);await library.setActive(next.switchTo.id);setItems(await library.loadItems(next.switchTo.id))}
            if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps);
          }
          statusTo('Đã lưu bản CAD trên máy');lock(false);
@@ -160,7 +169,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const dir:Vec3=[0,0,0];dir[axis]=1;
  const base={id:'c'+Date.now(),suppressed:false,bodyIds:[selected]};
  const plane={origin:xyz,normal:dir,xAxis:(axis===0?[0,1,0]:[1,0,0]) as Vec3};
+ function updateItems(next:ItemState){
+   setItems(next);
+   if(projectId)library.saveItems(projectId,next).catch(()=>Alert.alert('Không lưu được thiết lập vật thể'));
+ }
+ function itemsTask(change:(s:ItemState)=>ItemState){try{updateItems(change(items))}catch(e){Alert.alert('My3D',e instanceof Error?e.message:'')}}
  function append(step:Step){
+   const locked=lockedTargets(items,step);
+   if(locked.length)return Alert.alert('Vật thể đang khóa',bodies.filter(b=>locked.includes(b.bodyId)).map(b=>b.name).join(', ')+' đang khóa. Mở khóa trong mục Vật thể để sửa, dịch hoặc xóa.');
    if(JSON.stringify(step,(_,v)=>{if(typeof v==='number'&&(!Number.isFinite(v)||Math.abs(v)>100000))return 'INVALID';return v}).includes('"INVALID"'))return Alert.alert('Hãy nhập số hợp lệ trong khoảng ±100.000.');
    build([...steps,step]);
  }
@@ -220,7 +236,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  async function saveCadFile(){
    try{
      if(!await Sharing.isAvailableAsync())return Alert.alert('Chưa thể chia sẻ','Thiết bị không hỗ trợ bảng chia sẻ tệp.');
-     const text=serializeCadDocument({name:projectName,unit:'mm',steps,bodies});
+     const text=serializeCadDocument({name:projectName,unit:'mm',steps,bodies,items});
      const safe=projectName.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').replace(/[^A-Za-z0-9-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40)||'Thiet-ke';
      const file=new File(Paths.cache,'My3D-'+safe+'-'+Date.now()+'.my3d');
      file.write(text);
@@ -239,7 +255,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      if(!opened.ok)return Alert.alert('Không mở được tệp',opened.error+' Bản CAD đang mở vẫn được giữ nguyên.');
      const doc=opened.document;
      Alert.alert('Mở “'+doc.name+'”?',(opened.kind==='basic'?'Tệp cơ bản sẽ được chuyển thành ':'')+doc.steps.length+' bước CAD trong một dự án mới. Dự án hiện tại giữ nguyên.',[{text:'Hủy'},{text:'Mở thành dự án mới',onPress:()=>{
-       setLibrary(undefined);build(doc.steps,[],false,{opened:{name:doc.name,kind:opened.kind,expected:doc.bodies}});
+       setLibrary(undefined);build(doc.steps,[],false,{opened:{name:doc.name,kind:opened.kind,expected:doc.bodies,items:doc.items}});
      }}]);
    }catch{Alert.alert('Không mở được tệp','Không đọc được tệp đã chọn. Bản CAD đang mở vẫn được giữ nguyên.')}
  }
@@ -293,6 +309,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    }catch(e){Alert.alert('Không tạo được dự án',e instanceof Error?e.message:'')}
  }
 
+ const [query,setQuery]=useState('');
+ const filtered=React.useMemo(()=>filterBodies(bodies,items,query),[bodies,items,query]);
+ const [renaming,setRenaming]=useState<string|null>(null);
+ const [nameDraft,setNameDraft]=useState('');
  const [grid,toggleGrid]=useState(true);
  const [sketchPanel,showSketchPanel]=useState(true);
  const [projectName,rename]=useState('Thiết kế của tôi');
@@ -461,18 +481,49 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {pick&&<Text style={s.text}>Cạnh    {fmt(pick.length??0)} mm • Mặt    {fmt(pick.area??0)} mm²</Text>}
  </>:<Text style={s.small}>Chọn vật thể để xem kích thước.</Text>}
  </>}
+ {tab===5&&<>
+ <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor="#7b8a99" value={query} onChangeText={setQuery} maxLength={60}/>
+ {!!query&&<View style={[s.row,{alignItems:'center'}]}><Text style={[s.small,{flex:1}]}>{filtered.length}/{bodies.length} vật thể khớp</Text>{btn('Xóa bộ lọc',()=>setQuery(''))}</View>}
+ </>}
  {(tab===5||tab===9||tab===3||tab===2)&&<>
  <Text style={s.small}>{bodies.length?bodies.length+' vật thể':'Chưa có vật thể'}</Text>
- {bodies.map(b=><View key={b.bodyId} style={s.row}>
-   <View style={{flex:1}}>{btn(b.name,()=>{hide(h=>h.filter(id=>id!==b.bodyId));select(b.bodyId);setTool('');setPick(undefined);if(tab===5)setTab(-1)},selected===b.bodyId)}</View>
-   {tab===5&&btn(hidden.includes(b.bodyId)?'Hiện':'Ẩn',()=>{
-     if(selected===b.bodyId){select('');setPick(undefined)}
-     hide(h=>h.includes(b.bodyId)?h.filter(id=>id!==b.bodyId):[...h,b.bodyId]);
-   })}
- </View>)}
+ {(tab===5?filtered:bodies).map(b=>{
+   const meta=items.bodies[b.bodyId],locked=!!meta?.locked,off=hidden.includes(b.bodyId);
+   return <View key={b.bodyId} style={{gap:6}}>
+   {renaming===b.bodyId?<View style={s.row}><TextInput autoFocus style={[s.input,{flex:1}]} accessibilityLabel="Tên vật thể" maxLength={120} value={nameDraft} onChangeText={setNameDraft} selectTextOnFocus/>
+     {btn('Lưu',()=>{itemsTask(st=>renameBody(st,b.bodyId,nameDraft));setRenaming(null)},true)}{btn('Hủy',()=>setRenaming(null))}</View>:
+   <View style={s.row}>
+     <View style={{flex:1}}>{btn((locked?'Đã khóa · ':'')+b.name+(off?' (ẩn)':''),()=>{if(off)itemsTask(st=>showBody(st,b.bodyId));isolate(null);select(b.bodyId);setTool('');setPick(undefined);if(tab===5)setTab(-1)},selected===b.bodyId)}</View>
+     {tab===5&&btn(off?'Hiện':'Ẩn',()=>{
+       if(!off&&selected===b.bodyId){select('');setPick(undefined)}
+       if(off){isolate(null);itemsTask(st=>showBody(st,b.bodyId))}else itemsTask(st=>setBodyHidden(st,b.bodyId,true));
+     })}
+   </View>}
+   {tab===5&&selected===b.bodyId&&renaming!==b.bodyId&&<View style={s.row}>
+     {btn('Đổi tên',()=>{setNameDraft(b.name);setRenaming(b.bodyId)})}
+     {btn(locked?'Mở khóa':'Khóa',()=>itemsTask(st=>setBodyLocked(st,b.bodyId,!locked)),locked)}
+     {items.groups.map(g=><View key={g.id}>{btn(meta?.groupId===g.id?'Bỏ khỏi '+g.name:'Vào '+g.name,()=>itemsTask(st=>moveToGroup(st,[b.bodyId],meta?.groupId===g.id?null:g.id)),meta?.groupId===g.id)}</View>)}
+   </View>}
+   </View>})}
+ {tab===5&&<>
+ <Text style={s.title}>Nhóm</Text>
+ {items.groups.map(g=>{const members=bodies.filter(b=>items.bodies[b.bodyId]?.groupId===g.id);return <View key={g.id} style={{gap:6}}>
+   {renaming===g.id?<View style={s.row}><TextInput autoFocus style={[s.input,{flex:1}]} accessibilityLabel="Tên nhóm" maxLength={80} value={nameDraft} onChangeText={setNameDraft} selectTextOnFocus/>
+     {btn('Lưu',()=>{itemsTask(st=>renameGroup(st,g.id,nameDraft));setRenaming(null)},true)}{btn('Hủy',()=>setRenaming(null))}</View>:
+   <Text style={s.text}>{g.name} • {members.length} khối{g.hidden?' • đang ẩn':''}</Text>}
+   <View style={s.row}>
+     {btn(g.hidden?'Hiện nhóm':'Ẩn nhóm',()=>{if(!g.hidden&&members.some(b=>b.bodyId===selected)){select('');setPick(undefined)}itemsTask(st=>setGroupHidden(st,g.id,!g.hidden))})}
+     {btn('Đổi tên',()=>{setNameDraft(g.name);setRenaming(g.id)})}
+     {current&&btn(items.bodies[current.bodyId]?.groupId===g.id?'Bỏ khối chọn':'Thêm khối chọn',()=>itemsTask(st=>moveToGroup(st,[current.bodyId],items.bodies[current.bodyId]?.groupId===g.id?null:g.id)))}
+     {btn('Xóa nhóm',()=>itemsTask(st=>removeGroup(st,g.id)))}
+   </View>
+ </View>})}
+ {btn('Tạo nhóm',()=>itemsTask(st=>createGroup(st,'Nhóm '+(st.groups.length+1),'g'+Date.now().toString(36))))}
+ <Text style={s.small}>Xóa nhóm không xóa khối. Ẩn, khóa, tên và nhóm được lưu cùng dự án và giữ qua dựng lại, hoàn tác và tệp My3D.</Text>
+ </>}
  {tab===5&&bodies.length>1&&<>
- <View style={s.row}>{btn('Cô lập',()=>hide(bodies.map(b=>b.bodyId).filter(id=>id!==selected)),false,!current)}{btn('Hiện tất cả',()=>hide([]))}</View>
- <Text style={s.small}>Ẩn tạm đến lần dựng tiếp theo. Xuất tất cả vẫn gồm các khối ẩn.</Text>
+ <View style={s.row}>{btn('Cô lập',()=>isolate(selected),false,!current)}{btn('Hiện tất cả',()=>{isolate(null);updateItems({...items,bodies:Object.fromEntries(Object.entries(items.bodies).map(([k,v])=>{const {hidden:_,...rest}=v;return [k,rest]})),groups:items.groups.map(({hidden:_,...g})=>g)})})}</View>
+ <Text style={s.small}>Cô lập tạm đến lần dựng tiếp theo. Xuất tất cả vẫn gồm các khối ẩn.</Text>
  </>}
  {!bodies.length&&btn('Thêm vật thể',()=>setTab(0),true)}
  </>}

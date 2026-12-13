@@ -2,6 +2,7 @@
 // nên sửa, nhân bản hoặc xóa một dự án không chạm tới dữ liệu của dự án khác.
 import type { Step } from './kernel/replay';
 import { parseMy3dFile, MAX_LOCAL_CAD_CHARS } from './cadFile.ts';
+import { sanitizeItems, type ItemState } from './itemState.ts';
 
 export interface KeyValueStorage {
   getItem(key: string): Promise<string | null>;
@@ -21,6 +22,7 @@ const STEPS_PREFIX = 'my3d.cad.project.';
 export const stepsKey = (id: string) => STEPS_PREFIX + id + '.steps';
 export const MAX_PROJECTS = 200;
 export const thumbKey = (id: string) => STEPS_PREFIX + id + '.thumb';
+export const itemsKey = (id: string) => STEPS_PREFIX + id + '.items';
 // Ảnh thu nhỏ JPEG dạng data URL, giữ nhỏ để không chiếm bộ nhớ cục bộ.
 export const MAX_THUMB_CHARS = 96 * 1024;
 export const MAX_FOLDERS = 50;
@@ -158,6 +160,7 @@ export class ProjectLibrary {
   private async dropData(entry: ProjectEntry) {
     await this.storage.removeItem(stepsKey(entry.id));
     await this.storage.removeItem(thumbKey(entry.id));
+    await this.storage.removeItem(itemsKey(entry.id));
     for (const v of entry.versions ?? []) await this.storage.removeItem(versionKey(entry.id, v.id));
   }
   // Chụp trạng thái bước hiện đang lưu thành một phiên bản; bỏ qua nếu trùng phiên bản mới nhất.
@@ -223,6 +226,8 @@ export class ProjectLibrary {
       await this.storage.setItem(stepsKey(entry.id), raw);
       const thumb = await this.storage.getItem(thumbKey(id));
       if (thumb !== null) await this.storage.setItem(thumbKey(entry.id), thumb);
+      const items = await this.storage.getItem(itemsKey(id));
+      if (items !== null) await this.storage.setItem(itemsKey(entry.id), items);
       await this.writeIndex({ ...index, projects: [...index.projects, entry] });
       return entry;
     });
@@ -326,6 +331,21 @@ export class ProjectLibrary {
       const index = await this.load(); this.live(index, projectId);
       if (folderId !== null && !(index.folders ?? []).some(f => f.id === folderId)) throw Error('Không tìm thấy thư mục.');
       await this.update(index, projectId, p => { const { folderId: _, ...rest } = p; return folderId ? { ...rest, folderId } : rest; });
+    });
+  }
+
+  // Tên, ẩn hiện, khóa và nhóm vật thể của dự án.
+  loadItems(id: string): Promise<ItemState> {
+    return this.run(async () => {
+      const raw = await this.storage.getItem(itemsKey(id));
+      if (!raw) return sanitizeItems(null);
+      try { return sanitizeItems(JSON.parse(raw)); } catch { return sanitizeItems(null); }
+    });
+  }
+  saveItems(id: string, items: ItemState): Promise<void> {
+    return this.run(async () => {
+      this.live(await this.load(), id);
+      await this.storage.setItem(itemsKey(id), JSON.stringify(sanitizeItems(items)));
     });
   }
 }
