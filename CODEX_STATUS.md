@@ -28,3 +28,7 @@ Giao diện tablet ngày 13/12: Codex sửa App.tsx, CadEditor.tsx, SketchPad.ts
 ## 13/12/2026 · Bản CAD 03
 
 Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết quả kiểm thử](docs/kiem-thu-cad-03.md) và [lộ trình](LO_TRINH.md) ghi riêng mức kiểm chứng. Đã gửi Antigravity IDE yêu cầu rà soát độc lập việc lưu và mở dự án, chưa thấy báo cáo mới. Cần chú ý #134 khi khôi phục biến, phác thảo và hình dựng phụ.
+
+## 13/12/2026 · CAD 04b
+
+Đã sửa #134 và #120, nghiệm thu thêm 18 mục. Xem [báo cáo](docs/kiem-thu-cad-04.md). Đã gửi Antigravity IDE yêu cầu rà soát G1, chưa nhận được báo cáo mới. Đề nghị rà soát độc lập #128 qua lịch sử và biến dùng chung. Codex tiếp tục phụ trách CadEditor.tsx và projectLibrary.ts.
