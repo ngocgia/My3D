@@ -6,6 +6,7 @@ import { decodeBase64 } from './kernel/transfer.ts';
 import { sanitizeProject } from './model.ts';
 import { migrateV1ToV2 } from './cad/schema.ts';
 import { sanitizeItems, type ItemState } from './itemState.ts';
+import { sanitizeDraft, type SketchDraft } from './sketchDoc.ts';
 
 export const CAD_FILE_FORMAT = 'my3d-cad';
 export const CAD_FILE_VERSION = 1;
@@ -17,7 +18,7 @@ export const MAX_CAD_BODIES = 128;
 const LIMIT = 100000;
 
 export type BodyRecord = { bodyId: string; name: string; volumeMm3: number; boundingBox: { min: [number, number, number]; max: [number, number, number] } };
-export type CadDocument = { name: string; unit: 'mm'; steps: Step[]; bodies?: BodyRecord[]; items?: ItemState };
+export type CadDocument = { name: string; unit: 'mm'; steps: Step[]; bodies?: BodyRecord[]; items?: ItemState; sketch?: SketchDraft };
 export type OpenResult =
   | { ok: true; kind: 'cad' | 'basic'; document: CadDocument }
   | { ok: false; error: string };
@@ -214,7 +215,7 @@ export function serializeCadDocument(doc: CadDocument, savedAt = new Date()): st
   const steps = doc.steps.map(sanitizeStep);
   checkReferences(steps);
   const body = { format: CAD_FILE_FORMAT, version: CAD_FILE_VERSION, app: 'My3D', name: text(doc.name, 'Tên dự án', 80), unit: 'mm',
-    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined };
+    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined, sketch: doc.sketch?.strokes.length ? sanitizeDraft(doc.sketch) : undefined };
   const json = JSON.stringify(body);
   if (json.length > MAX_CAD_FILE_BYTES) fail('Tệp CAD vượt giới hạn 32 MB.');
   return json;
@@ -254,6 +255,7 @@ export function parseMy3dFile(content: string, byteLength = content.length): Ope
     if (JSON.stringify(steps).length > MAX_LOCAL_CAD_CHARS) fail('Dữ liệu CAD quá lớn để tự lưu trên thiết bị.');
     const document: CadDocument = { name: text(d.name, 'Tên dự án', 80), unit: 'mm', steps, bodies: bodyRecords(d.bodies) };
     if (d.items !== undefined) document.items = sanitizeItems(d.items);
+    if (d.sketch !== undefined) document.sketch = sanitizeDraft(d.sketch);
     return { ok: true, kind: 'cad', document };
   } catch (e) {
     return { ok: false, error: e instanceof FileError ? e.message : 'Không đọc được tệp.' };
