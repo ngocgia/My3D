@@ -168,7 +168,16 @@ function sanitizeStepBody(raw: unknown): Step {
     case 'splitBody':
       return { ...head, type: 'splitBody', suppressed, bodyId: id(s.bodyId, 'Vật thể'), plane: plane(s.plane), keepBoth: bool(s.keepBoth, 'Tùy chọn giữ hai phần', true) };
     case 'fillet': case 'chamfer': case 'shell': case 'offsetFace':
-      return { ...head, type: s.type, bodyId: id(s.bodyId, 'Vật thể'), index: int(s.index, 'Chỉ số mặt hoặc cạnh', 0, 1000000), value: num(s.value, 'Giá trị') };
+    {
+      const step: Extract<Step, { type: 'fillet' | 'chamfer' | 'shell' | 'offsetFace' }> = { ...head, type: s.type as 'fillet', bodyId: id(s.bodyId, 'Vật thể'), index: int(s.index, 'Chỉ số mặt hoặc cạnh', 0, 1000000), value: num(s.value, 'Giá trị') };
+      // Dấu nhận dạng cạnh hoặc mặt: chỉ nhận vectơ đơn vị hợp lệ, sai thì bỏ (không chặn mở tệp).
+      if (isObject(s.ref)) {
+        const r = s.ref as Record<string, unknown>, u = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n)) && Math.abs(Math.hypot(...(v as number[])) - 1) < 1e-6 ? v as [number, number, number] : undefined;
+        const dir = u(r.dir), normal = u(r.normal);
+        if (dir || normal) step.ref = { ...(dir ? { dir } : {}), ...(normal ? { normal } : {}) };
+      }
+      return step;
+    }
     case 'extrude': case 'revolve': {
       const step: Extract<Step, { type: 'extrude' | 'revolve' }> = { ...head, type: s.type, points: points(s.points, 'Biên dạng', 256), value: num(s.value, 'Giá trị'), ...options(s) };
       if (s.kind !== undefined) step.kind = shape(s.kind);

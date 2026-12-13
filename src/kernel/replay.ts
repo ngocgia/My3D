@@ -5,6 +5,10 @@ import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
 import {axes as planeAxes} from '../sketchPlane.ts';
 import {affine12,matrixOf} from '../transformMath.ts';
 import {activeSteps} from '../historyOps.ts';
+import {refProblem,type TopoSig} from '../topoRef.ts';
+import {KernelError} from './OcctAdapter.ts';
+// Lỗi gắn với một bước lịch sử; lost: chỉ số cạnh hoặc mặt không còn trỏ đúng đối tượng.
+export class StepError extends KernelError { readonly stepId:string; readonly lost:boolean; constructor(message:string,stepId:string,lost:boolean){super(message,lost?'STALE_REFERENCE':'GEOMETRY_FAILED');this.stepId=stepId;this.lost=lost} }
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
@@ -12,7 +16,8 @@ type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 // exprs: công thức theo biến của từng thông số (bộ dựng chỉ đọc giá trị số).
 export type StepFlags = {suppressed?:boolean; stop?:boolean; exprs?:Record<string,string>};
 export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
-  | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
+  // ref: dấu nhận dạng cạnh hoặc mặt lúc chọn, để phát hiện mất tham chiếu sau khi sửa bước phía trước.
+  | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number; ref?:TopoSig}
   | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
@@ -31,6 +36,7 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
   const bodies=new Map<string,TopologyMesh>(), names=new Map<string,string>();
   for(const f of activeSteps(steps).run){
     let result:TopologyMesh[];
+    try{
     switch(f.type){
       case 'import': {
         const blocks=f.chunks.map(decodeBase64);
@@ -75,7 +81,10 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         break;
       }
       case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': {
-        const b=bodies.get(f.bodyId)!;
+        const b=bodies.get(f.bodyId);
+        if(!b)throw new StepError(`Bước "${f.name}": không còn vật thể cần sửa.`,f.id,false);
+        const problem=refProblem(b,f.type==='fillet'||f.type==='chamfer'?'edge':'face',f.index,f.ref);
+        if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu: ${problem}. Hãy chọn lại.`,f.id,true);
         const common={id:f.id,name:f.name,suppressed:false,bodyId:f.bodyId};
         if(f.type==='fillet'||f.type==='chamfer'){
           const edges:TopoRef[]=[{bodyId:f.bodyId,kind:'edge',entityId:b.edges[f.index].edgeId}];
@@ -87,6 +96,12 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         break;
       }
       default: throw Error('Bước không hợp lệ.');
+    }
+    }catch(error){
+      if(error instanceof StepError)throw error;
+      // Thông báo kiểm tra do chính bộ dựng lại viết (Error thường) và lỗi nhân dựng hình được giữ nguyên; lỗi lạ thì báo chung.
+      const why=error instanceof KernelError||(error instanceof Error&&error.constructor===Error)?(error as Error).message:'không dựng được với thông số hiện tại';
+      throw new StepError(`Bước "${f.name}": ${why}`,f.id,false);
     }
     for(const [i,m] of result.entries()){
       bodies.set(m.bodyId,m);

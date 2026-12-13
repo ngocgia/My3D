@@ -29,6 +29,7 @@ import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
 import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
 import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
+import {sigOf} from './topoRef';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
@@ -139,6 +140,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          if(busy)break;
          if(capture){
            const p=m.pick as PickInfo|undefined;
+           if((capture==='repickEdge'||capture==='repickFace')&&repick){
+             const st=steps.find(x=>x.id===repick.stepId),kind=capture==='repickEdge'?'edge':'face',index=kind==='edge'?p?.edge??-1:p?.face??-1;
+             if(!st||!('bodyId' in st)||st.type==='delete'||st.type==='splitBody'){endCapture();setRepick(null);break}
+             if(m.id!==st.bodyId||index<0){Alert.alert(kind==='edge'?'Hãy chạm một cạnh của '+(bodies.find(b=>b.bodyId===st.bodyId)?.name??'vật thể cần sửa'):'Hãy chạm một mặt của '+(bodies.find(b=>b.bodyId===st.bodyId)?.name??'vật thể cần sửa'));break}
+             const ref=p?sigOf(kind,p):undefined,fixed={...st,index} as Step & {ref?:unknown};
+             if(ref)fixed.ref=ref;else delete fixed.ref;
+             endCapture();setRepick(null);build(setStop(steps.map(x=>x.id===st.id?fixed as Step:x),null));break;
+           }
            if(capture==='edge'){if(p?.axis){const [a,b]=p.axis;setEdgeAxis({origin:a,direction:[b[0]-a[0],b[1]-a[1],b[2]-a[2]]});endCapture()}else Alert.alert('Hãy chạm một cạnh thẳng.');break}
            if(capture==='mirror'){if(p?.plane){append({id:'c'+Date.now(),suppressed:false,bodyIds:targets,type:'mirror',name:'Đối xứng qua mặt',plane:p.plane,mergeResult:false});endCapture()}else Alert.alert('Hãy chạm một mặt phẳng.');break}
            if(capture==='alignFrom'||capture==='alignTo'){
@@ -198,6 +207,16 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
              if(target)await library.backupRaw(target.id);
              fail(false);build([],[],true,target?{switchTo:target}:{});
            }}]);
+         }else if(m.lost&&typeof m.stepId==='string'&&pending.current&&!pending.current.opened&&!pending.current.switchTo){
+           // Mất tham chiếu: dừng lịch sử ngay trước bước lỗi để người dùng chạm lại đúng cạnh hoặc mặt.
+           const attempted=pending.current.steps,k=attempted.findIndex(x=>x.id===m.stepId),st=attempted[k];
+           if(!st||k<=0){error(m.message);break}
+           pending.current=null;transfer.current=null;lock(false);statusTo(m.message);fail(false);
+           Alert.alert('Mất tham chiếu',m.message+' Mô hình hiện tại được giữ nguyên cho tới khi chọn lại.',[{text:'Để sau'},{text:'Chọn lại',onPress:()=>{
+             setRepick({stepId:st.id,name:st.name});setTab(-1);
+             startCapture(st.type==='fillet'||st.type==='chamfer'?'repickEdge':'repickFace');
+             build(setStop(attempted,k-1));
+           }}]);
          }else error(pending.current?.opened||pending.current?.switchTo?m.message+' Dự án đang mở vẫn được giữ nguyên.':m.message);
          break;
        case 'thumbnail':if(typeof m.token==='string'&&typeof m.data==='string')library.saveThumbnail(m.token,m.data).catch(()=>{});break;
@@ -247,7 +266,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const pivot:Vec3=[num('cx'),num('cy'),num('cz')];
  const [axesScale,setAxesScale]=useState(false);
  const [axis2,setAxis2]=useState(1);
- const [capture,setCapture]=useState<null|'pivot'|'from'|'to'|'edge'|'mirror'|'alignFrom'|'alignTo'>(null);
+ const [capture,setCapture]=useState<null|'pivot'|'from'|'to'|'edge'|'mirror'|'alignFrom'|'alignTo'|'repickEdge'|'repickFace'>(null);
+ // Bước mất tham chiếu đang chờ chọn lại cạnh hoặc mặt (mô hình đang dừng ngay trước bước đó).
+ const [repick,setRepick]=useState<{stepId:string;name:string}|null>(null);
  // Xoay quanh cạnh và căn hai mặt: trục và hai mặt đã chạm.
  const [edgeAxis,setEdgeAxis]=useState<{origin:Vec3;direction:Vec3}|null>(null);
  const [alignFaces,setAlignFaces]=useState<{from?:PlaneFrame;to?:PlaneFrame;flip:boolean}>({flip:false});
@@ -277,7 +298,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{post({type:'cadPush',bodyId:pick?.bodyId,face:pick?.face??-1,distance:num('push'),show:pushable&&Number.isFinite(num('push'))})},[pushable,pick?.bodyId,pick?.face,values.push,bodies]);
  // Chọn điểm trong vùng vẽ cho tâm xoay hoặc di chuyển điểm đến điểm: tạm lọc chọn theo điểm.
  const filterBefore=useRef<PickFilter>('all');
- function startCapture(kind:NonNullable<typeof capture>){if(!capture)filterBefore.current=pickFilter;setCapture(kind);setPickFilter(kind==='edge'?'edge':kind==='mirror'||kind==='alignFrom'||kind==='alignTo'?'face':'vertex')}
+ function startCapture(kind:NonNullable<typeof capture>){if(!capture)filterBefore.current=pickFilter;setCapture(kind);setPickFilter(kind==='edge'||kind==='repickEdge'?'edge':kind==='mirror'||kind==='alignFrom'||kind==='alignTo'||kind==='repickFace'?'face':'vertex')}
  function endCapture(){setCapture(null);setPickFilter(filterBefore.current)}
  function captured(p:Vec3){
    const f=(n:number)=>String(Number(n.toFixed(4)));
@@ -658,6 +679,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    </>}
    {btn(boxMode?'Xong':'Chọn vùng',()=>setBoxMode(!boxMode),boxMode)}
  </View>}
+ {repick&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,maxWidth:width-40}]}>
+   <Text style={[s.text,{paddingHorizontal:6,flexShrink:1}]}>{'Chạm '+(capture==='repickFace'?'mặt':'cạnh')+' mới cho bước "'+repick.name+'". Lịch sử đang dừng ngay trước bước này.'}</Text>
+   {btn('Để sau',()=>{endCapture();setRepick(null)})}
+ </View>}
  {cut.enabled&&<View style={{position:'absolute',top:many.length||boxMode?128:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
  <View pointerEvents="box-none" style={{position:'absolute',[side.tools]:12,top:74,bottom:80,justifyContent:'center'}}>
    <View style={[s.float,{maxHeight:'100%',padding:4}]}>
@@ -819,13 +844,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {pick?<><Text style={s.small}>Mặt sáng {fmt(pick.area??0)} mm² • Cạnh gần nhất màu cam {fmt(pick.length??0)} mm</Text>
  {inputs('value')}
  <View style={s.row}>{(['fillet','chamfer','shell','offsetFace'] as const).map((type,i)=>{
- const name=['Bo cạnh','Vát cạnh','Khoét vỏ','Dịch mặt'][i];const index=i<2?pick.edge:pick.face;
- return btn(name,()=>append({...base,type,name,bodyId:selected,index,value:num('value')}),false,index<0)
+ const name=['Bo cạnh','Vát cạnh','Khoét vỏ','Dịch mặt'][i];const index=i<2?pick.edge:pick.face;const ref=sigOf(i<2?'edge':'face',pick);
+ return btn(name,()=>append({...base,type,name,bodyId:selected,index,value:num('value'),...(ref?{ref}:{})}),false,index<0)
  })}</View>
  {pick.plane&&<><Text style={s.title}>Kéo mặt</Text>
  <Text style={s.small}>Kéo mũi tên cam trên mặt hoặc nhập khoảng; số dương đẩy ra theo pháp tuyến, số âm lùi vào.</Text>
  {inputs('push')}
- {btn('Áp dụng kéo mặt',()=>append({...base,type:'offsetFace',name:'Kéo mặt',bodyId:selected,index:pick.face,value:num('push')}),true,!Number.isFinite(num('push'))||num('push')===0)}</>}
+ {btn('Áp dụng kéo mặt',()=>append({...base,type:'offsetFace',name:'Kéo mặt',bodyId:selected,index:pick.face,value:num('push'),...(sigOf('face',pick)?{ref:sigOf('face',pick)}:{})}),true,!Number.isFinite(num('push'))||num('push')===0)}</>}
  <Text style={s.title}>Phác thảo từ hình đã chọn</Text>
  <View style={s.row}>{btn('Phác thảo trên mặt này',()=>pick.plane&&setSketchPlane(pick.plane,true),false,!pick.plane)}
  {btn('Ghi nhớ mặt',()=>{if(pick.plane){setRememberedPlane(pick.plane);statusTo('Đã ghi nhớ mặt thứ nhất')}},false,!pick.plane)}
