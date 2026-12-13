@@ -3,6 +3,7 @@
 import type { Step } from './kernel/replay';
 import { parseMy3dFile, MAX_LOCAL_CAD_CHARS } from './cadFile.ts';
 import { sanitizeItems, type ItemState } from './itemState.ts';
+import { sanitizeDraft, type SketchDraft } from './sketchDoc.ts';
 
 export interface KeyValueStorage {
   getItem(key: string): Promise<string | null>;
@@ -23,6 +24,7 @@ export const stepsKey = (id: string) => STEPS_PREFIX + id + '.steps';
 export const MAX_PROJECTS = 200;
 export const thumbKey = (id: string) => STEPS_PREFIX + id + '.thumb';
 export const itemsKey = (id: string) => STEPS_PREFIX + id + '.items';
+export const sketchKey = (id: string) => STEPS_PREFIX + id + '.sketch';
 // Ảnh thu nhỏ JPEG dạng data URL, giữ nhỏ để không chiếm bộ nhớ cục bộ.
 export const MAX_THUMB_CHARS = 96 * 1024;
 export const MAX_FOLDERS = 50;
@@ -161,6 +163,7 @@ export class ProjectLibrary {
     await this.storage.removeItem(stepsKey(entry.id));
     await this.storage.removeItem(thumbKey(entry.id));
     await this.storage.removeItem(itemsKey(entry.id));
+    await this.storage.removeItem(sketchKey(entry.id));
     for (const v of entry.versions ?? []) await this.storage.removeItem(versionKey(entry.id, v.id));
   }
   // Chụp trạng thái bước hiện đang lưu thành một phiên bản; bỏ qua nếu trùng phiên bản mới nhất.
@@ -228,6 +231,8 @@ export class ProjectLibrary {
       if (thumb !== null) await this.storage.setItem(thumbKey(entry.id), thumb);
       const items = await this.storage.getItem(itemsKey(id));
       if (items !== null) await this.storage.setItem(itemsKey(entry.id), items);
+      const sketch = await this.storage.getItem(sketchKey(id));
+      if (sketch !== null) await this.storage.setItem(sketchKey(entry.id), sketch);
       await this.writeIndex({ ...index, projects: [...index.projects, entry] });
       return entry;
     });
@@ -340,6 +345,21 @@ export class ProjectLibrary {
       const raw = await this.storage.getItem(itemsKey(id));
       if (!raw) return sanitizeItems(null);
       try { return sanitizeItems(JSON.parse(raw)); } catch { return sanitizeItems(null); }
+    });
+  }
+  // Phác thảo nhiều nét chưa dựng khối, lưu để mở lại và sửa tiếp.
+  loadSketch(id: string): Promise<SketchDraft> {
+    return this.run(async () => {
+      const raw = await this.storage.getItem(sketchKey(id));
+      try { return sanitizeDraft(raw ? JSON.parse(raw) : null); } catch { return sanitizeDraft(null); }
+    });
+  }
+  saveSketch(id: string, draft: SketchDraft): Promise<void> {
+    return this.run(async () => {
+      this.live(await this.load(), id);
+      const text = JSON.stringify(sanitizeDraft(draft));
+      if (text.length > MAX_LOCAL_CAD_CHARS) throw Error('Phác thảo quá lớn để lưu trên thiết bị.');
+      await this.storage.setItem(sketchKey(id), text);
     });
   }
   saveItems(id: string, items: ItemState): Promise<void> {

@@ -1,42 +1,96 @@
-import React, {useState} from 'react';
-import {Pressable, Text, View} from 'react-native';
+import React, {useRef, useState} from 'react';
+import {Pressable, Text, View, type GestureResponderEvent} from 'react-native';
 import {createEmptySketch, snapSketchPoint} from './cad/sketch';
+import {type Point} from './profiles';
+import {isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
-import {outlinePoints,type Shape2D,type Point} from './profiles';
-export function SketchPad({points,add,kind,path}:{points:Point[];add:(point:Point)=>void;kind:Shape2D;path:boolean}){
-  const vertices=path?points:outlinePoints({kind,points});
-  const [{width,height},resize]=useState({width:0,height:0});
-  const [step,setStep]=useState(5);
-  const unit=28/step;
-  const ox=width/2,oy=height/2;
-  const nx=Math.ceil(width/56),ny=Math.ceil(height/56);
-  return <View style={{position:'absolute',inset:0,top:64,backgroundColor:'#f4f6f9'}}>
-    <Pressable style={{flex:1,overflow:'hidden'}} accessibilityLabel="Lưới phác thảo"
-      onLayout={({nativeEvent:{layout}})=>resize({width:layout.width,height:layout.height})}
-      onPress={({nativeEvent:{locationX,locationY}})=>{
-        if(points.length>=256)return;
-        const cursor={x:(locationX-ox)/unit,y:(oy-locationY)/unit};
-        const sketch=createEmptySketch();
-        sketch.points=points.map(([x,y],i)=>({x,y,id:String(i)}));
-        const {point}=snapSketchPoint(cursor,sketch,{gridStepMm:step,snapRadiusMm:step*.72});
-        if(!points.some(([x,y])=>x===point.x&&y===point.y))add([point.x,point.y]);
-      }}>
-      <View pointerEvents="none" style={{position:'absolute',inset:0}}>
-      {Array.from({length:2*nx+1},(_,i)=><View key={'v'+i} style={{position:'absolute',height,width:1,left:ox+28*(i-nx),backgroundColor:i===nx?'#49b497':'#d4dce6'}}/>)}
-      {Array.from({length:2*ny+1},(_,i)=><View key={'h'+i} style={{position:'absolute',width,height:1,top:oy+28*(i-ny),backgroundColor:i===ny?'#cc7272':'#d4dce6'}}/>)}
-      {vertices.map(([x,y],i)=>{
-        const [u,v]=vertices[(i+1)%vertices.length];
-        const length=Math.hypot(u-x,v-y)*unit;
-        return <React.Fragment key={i}>
-          {(i<vertices.length-1||(!path&&vertices.length>2))&&<View style={{position:'absolute',height:3,width:length,left:ox+(x+u)*unit/2-length/2,top:oy-(y+v)*unit/2-1.5,transform:[{rotate:Math.atan2(y-v,u-x)+'rad'}],backgroundColor:i===vertices.length-1&&kind==='polygon'?'#ffbc69':'#0d72da'}}/>}
-        </React.Fragment>
+type Props = {
+  points: Point[]; add: (point: Point) => void; kind: StrokeKind; params?: StrokeParams; path: boolean;
+  draft: SketchDraft; selected: string | null; onSelect: (id: string | null) => void;
+  onMove: (id: string, index: number, point: Point) => void;
+};
+const hints: Record<StrokeKind, string> = {
+  line: 'Chạm hai điểm để tạo đoạn thẳng', polyline: 'Chạm các điểm • Lưu nét để kết thúc mà không khép kín',
+  polygon: 'Chạm để thêm đỉnh • Nét cam khép kín hình', rectangle: 'Chạm hai góc đối diện',
+  circle: 'Chạm tâm và một điểm trên đường tròn', ellipse: 'Chạm tâm và góc khung bao',
+  arc3: 'Chạm điểm đầu, một điểm trên cung và điểm cuối', arcCenter: 'Chạm tâm rồi điểm đầu cung • Góc quét nhập ở bảng',
+  rectCenter: 'Chạm tâm rồi một góc', rect3: 'Chạm hai điểm của một cạnh, điểm thứ ba định chiều cao',
+  regular: 'Chạm tâm rồi một đỉnh • Số cạnh nhập ở bảng', slot: 'Chạm hai tâm cung • Bề rộng nhập ở bảng',
+};
+// Một đoạn thẳng vẽ bằng View xoay, dùng cho cả nét đang vẽ và nét đã lưu.
+function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox: number; oy: number; unit: number; color: string; width?: number}) {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]) * unit;
+  return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
+    transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
+}
+export function SketchPad({points, add, kind, params, path, draft, selected, onSelect, onMove}: Props) {
+  const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
+  const vertices = path ? points : previewVertices(kind, points, params);
+  const [{width, height}, resize] = useState({width: 0, height: 0});
+  const [step, setStep] = useState(5);
+  // Điểm đang kéo được xem trước tại chỗ, chỉ ghi vào bản phác thảo khi nhấc tay.
+  const [drag, setDrag] = useState<{id: string; index: number; at: Point} | null>(null);
+  const start = useRef<{x: number; y: number} | null>(null);
+  const unit = 28 / step;
+  const ox = width / 2, oy = height / 2;
+  const nx = Math.ceil(width / 56), ny = Math.ceil(height / 56);
+  function toMm(e: GestureResponderEvent) { return {x: (e.nativeEvent.locationX - ox) / unit, y: (oy - e.nativeEvent.locationY) / unit}; }
+  function snap(cursor: {x: number; y: number}): Point {
+    const sketch = createEmptySketch();
+    sketch.points = [...points, ...draft.strokes.flatMap(s => s.points)].map(([x, y], i) => ({x, y, id: String(i)}));
+    const {point} = snapSketchPoint(cursor, sketch, {gridStepMm: step, snapRadiusMm: step * .72});
+    return [point.x, point.y];
+  }
+  const shown = draft.strokes.map(s => drag && s.id === drag.id ? {...s, points: s.points.map((p, i) => i === drag.index ? drag.at : p)} : s);
+  return <View style={{position: 'absolute', inset: 0, top: 64, backgroundColor: '#f4f6f9'}}>
+    <View style={{flex: 1, overflow: 'hidden'}} accessibilityLabel="Lưới phác thảo"
+      onLayout={({nativeEvent: {layout}}) => resize({width: layout.width, height: layout.height})}
+      onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true}
+      onResponderGrant={e => {
+        start.current = {x: e.nativeEvent.locationX, y: e.nativeEvent.locationY};
+        if (!selected || path) return;
+        const c = toMm(e), hit = nearestHandle(draft, [c.x, c.y], 18 / unit, selected);
+        if (hit) setDrag({...hit, at: draft.strokes.find(s => s.id === hit.id)!.points[hit.index]});
+      }}
+      onResponderMove={e => { if (drag) setDrag({...drag, at: snap(toMm(e))}); }}
+      onResponderRelease={e => {
+        const s = start.current; start.current = null;
+        if (drag) { const d = drag; setDrag(null); if (d.at !== draft.strokes.find(x => x.id === d.id)?.points[d.index]) onMove(d.id, d.index, d.at); return; }
+        if (!s || Math.hypot(e.nativeEvent.locationX - s.x, e.nativeEvent.locationY - s.y) > 8) return;
+        const c = toMm(e);
+        // Khi chưa vẽ nét mới, chạm gần điểm của nét đã lưu để chọn nét đó.
+        if (!points.length && !path) {
+          const hit = nearestHandle(draft, [c.x, c.y], 18 / unit);
+          if (hit) { onSelect(hit.id === selected ? null : hit.id); return; }
+          if (selected) { onSelect(null); return; }
+        }
+        if (points.length >= 256) return;
+        const p = snap(c);
+        if (!points.some(([x, y]) => x === p[0] && y === p[1])) add(p);
+      }}
+      onResponderTerminate={() => { setDrag(null); start.current = null; }}>
+      <View pointerEvents="none" style={{position: 'absolute', inset: 0}}>
+      {Array.from({length: 2 * nx + 1}, (_, i) => <View key={'v' + i} style={{position: 'absolute', height, width: 1, left: ox + 28 * (i - nx), backgroundColor: i === nx ? '#49b497' : '#d4dce6'}} />)}
+      {Array.from({length: 2 * ny + 1}, (_, i) => <View key={'h' + i} style={{position: 'absolute', width, height: 1, top: oy + 28 * (i - ny), backgroundColor: i === ny ? '#cc7272' : '#d4dce6'}} />)}
+      {shown.map(s => {
+        const pts = strokeVertices(s), closed = isClosed(s), active = s.id === selected;
+        const color = active ? '#0b6fe0' : s.construction ? '#9aa9b8' : '#33475c';
+        return <React.Fragment key={s.id}>
+          {pts.map((p, i) => (i < pts.length - 1 || (closed && pts.length > 2)) && <Segment key={i} a={p} b={pts[(i + 1) % pts.length]} ox={ox} oy={oy} unit={unit} color={color} width={active ? 3 : s.construction ? 1.5 : 2} />)}
+          {active && s.points.map(([x, y], i) => <View key={'p' + i} style={{position: 'absolute', left: ox + x * unit - 9, top: oy - y * unit - 9, width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: '#0b6fe0', backgroundColor: '#fff'}} />)}
+        </React.Fragment>;
       })}
-      {points.map(([x,y],i)=><View key={i} style={{position:'absolute',left:ox+x*unit-5,top:oy-y*unit-5,width:10,height:10,borderRadius:5,backgroundColor:'#0763bf'}}/>)}
+      {vertices.map(([x, y], i) => {
+        const [u, v] = vertices[(i + 1) % vertices.length];
+        return (i < vertices.length - 1 || (!path && closedKind && vertices.length > 2)) &&
+          <Segment key={i} a={[x, y]} b={[u, v]} ox={ox} oy={oy} unit={unit} color={i === vertices.length - 1 && kind === 'polygon' ? '#ffbc69' : '#0d72da'} />;
+      })}
+      {points.map(([x, y], i) => <View key={i} style={{position: 'absolute', left: ox + x * unit - 5, top: oy - y * unit - 5, width: 10, height: 10, borderRadius: 5, backgroundColor: '#0763bf'}} />)}
       </View>
-    </Pressable>
-    <View style={{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:10}}>
-      <Text style={{flex:1,color:'#3b5166'}}>{path?'Đường dẫn XZ • Bắt đầu từ gốc':kind==='polygon'?'Chạm để thêm đỉnh • Nét cam khép kín hình':kind==='rectangle'?'Chạm hai góc đối diện':kind==='circle'?'Chạm tâm và một điểm trên đường tròn':'Chạm tâm và góc khung bao'}</Text>
-      {[1,5,10,25].map(n=><Pressable key={n} onPress={()=>setStep(n)} style={{paddingVertical:14,paddingHorizontal:6}}><Text style={{color:n===step?'#006bd4':'#52677b'}}>{n} mm</Text></Pressable>)}
     </View>
-  </View>
+    <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10}}>
+      <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
+      {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => setStep(n)} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? '#006bd4' : '#52677b'}}>{n} mm</Text></Pressable>)}
+    </View>
+  </View>;
 }
