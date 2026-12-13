@@ -1,4 +1,4 @@
-import { replay, type Step } from './replay';
+import { replay, StepError, type Step } from './replay';
 import { KernelError, OcctAdapter } from './OcctAdapter';
 import { KERNEL_METHODS, type KernelRequest, type KernelResponse } from './protocol';
 let adapter: OcctAdapter | null = null;
@@ -34,7 +34,8 @@ async function receive(message: KernelRequest) {
     }
     scope.postMessage({ id: message.id, ok: true, data }, [...buffersOf(data)]);
   } catch (error) {
-    scope.postMessage({ id: message.id, ok: false, error: error instanceof KernelError ? error.message : 'Không thể thực hiện thao tác dựng hình. Hãy kiểm tra lựa chọn và kích thước.' });
+    const step = error instanceof StepError ? { stepId: error.stepId, lost: error.lost } : {};
+    scope.postMessage({ id: message.id, ok: false, error: error instanceof KernelError ? error.message : 'Không thể thực hiện thao tác dựng hình. Hãy kiểm tra lựa chọn và kích thước.', ...step });
   }
 }
 scope.onmessage = event => {

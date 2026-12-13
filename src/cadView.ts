@@ -248,7 +248,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           await new Promise(resolve=>setTimeout(resolve,10));
         }
       }
-    }catch(e){send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.'})}
+    }catch(e){const st=e as {stepId?:string;lost?:boolean};send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.',stepId:st?.stepId,lost:!!st?.lost})}
   }
   // Chọn các khối hiển thị theo vùng quét; dùng 8 góc hộp bao chiếu lên màn hình.
   function boxSelect(rect:ScreenRect,project:(v:THREE.Vector3)=>[number,number]){
