@@ -101,7 +101,7 @@ export function modifiedBodies(step: Step): string[] {
   switch (step.type) {
     case 'delete': case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'splitBody': return [step.bodyId];
     case 'boolean': return [step.targetBodyId, ...(step.keepOriginals ? [] : step.toolBodyIds)];
-    case 'transform': return step.copy ? [] : step.bodyIds;
+    case 'transform': case 'transformAxes': return step.copy ? [] : step.bodyIds;
     case 'mirror': return step.mergeResult ? step.bodyIds : [];
     case 'extrude': case 'revolve': case 'loft': case 'sweep': return (step.mode ?? 'new') !== 'new' && step.target ? [step.target] : [];
     default: return [];

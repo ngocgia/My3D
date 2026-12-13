@@ -99,11 +99,16 @@ try {
     frameBox.style.left=Math.min(x,box.x)+'px';frameBox.style.top=Math.min(y,box.y)+'px';
     frameBox.style.width=Math.abs(x-box.x)+'px';frameBox.style.height=Math.abs(y-box.y)+'px';
   }
+  // Kéo tay nắm biến đổi: tắt xoay camera trong lúc kéo một ngón.
+  let gizmoPointer:number|null=null;
+  const rayAt=(e:PointerEvent)=>{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);return ray.ray};
   renderer.domElement.addEventListener('pointerdown', e => {
+    if(cad.active&&!boxMode&&!pointers.size&&gizmoPointer===null&&cad.gizmoDown(rayAt(e))){gizmoPointer=e.pointerId;controls.enabled=false;return}
     if(boxMode&&cad.active&&!box&&!pointers.size){box={id:e.pointerId,x:e.clientX,y:e.clientY};return}
     if (!pointers.size) multiTouch = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pointers.size > 1) multiTouch = true; });
-  renderer.domElement.addEventListener('pointermove', e => { if(box&&e.pointerId===box.id)drawBox(e.clientX,e.clientY); });
+  renderer.domElement.addEventListener('pointermove', e => { if(gizmoPointer===e.pointerId){cad.gizmoMove(rayAt(e));return} if(box&&e.pointerId===box.id)drawBox(e.clientX,e.clientY); });
   renderer.domElement.addEventListener('pointerup', e => {
+    if(gizmoPointer===e.pointerId){gizmoPointer=null;cad.gizmoUp();controls.enabled=!boxMode;return}
     if(box&&e.pointerId===box.id){
       const start=box;box=null;frameBox.style.display='none';
       if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>8)cad.boxSelect({x0:start.x,y0:start.y,x1:e.clientX,y1:e.clientY},v=>{const p=v.project(camera);return [(p.x+1)/2*innerWidth,(1-p.y)/2*innerHeight]});
@@ -117,7 +122,7 @@ try {
     if(cad.active)return cad.pick(ray.intersectObjects(group.children.filter(m=>m.visible),false).find(hit=>renderer.clippingPlanes.every(p=>p.distanceToPoint(hit.point)>=-1e-6)));
     send({ type: 'select', id: ray.intersectObjects(group.children, false)[0]?.object.userData.id ?? null });
   });
-  renderer.domElement.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
+  renderer.domElement.addEventListener('pointercancel', e => { if(gizmoPointer===e.pointerId){gizmoPointer=null;cad.gizmoUp();controls.enabled=!boxMode} pointers.delete(e.pointerId); if (!pointers.size) multiTouch = false; });
   function fitView(view:string){
         const bounds = new THREE.Box3().setFromObject(group);
         const sphere = bounds.getBoundingSphere(new THREE.Sphere());

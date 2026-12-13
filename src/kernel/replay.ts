@@ -3,6 +3,7 @@ import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
 import {axes as planeAxes} from '../sketchPlane.ts';
+import {affine12,matrixOf} from '../transformMath.ts';
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
@@ -12,7 +13,9 @@ export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'p
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
-  | {id:string; name:string; type:'delete'; bodyId:string};
+  | {id:string; name:string; type:'delete'; bodyId:string}
+  // Biến đổi có tỷ lệ riêng từng trục: tỷ lệ quanh tâm, xoay X, Y, Z quanh tâm rồi dịch.
+  | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean};
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
 export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]};
 
@@ -40,6 +43,7 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         break;
       case 'delete': kernel.disposeBody(f.bodyId); bodies.delete(f.bodyId); continue;
       case 'transform': result=await kernel.transform(f); break;
+      case 'transformAxes': result=await kernel.transformMatrix({id:f.id,bodyIds:f.bodyIds,copy:f.copy,matrix:affine12(matrixOf({translation:f.translationMm,rotationDeg:f.rotationDeg,pivot:f.pivotMm,scale:1,scaleAxes:f.scaleAxes}))}); break;
       case 'mirror': result=await kernel.mirror(f); break;
       case 'patternLinear': result=await kernel.patternLinear(f); break;
       case 'patternCircular': result=await kernel.patternCircular(f); break;

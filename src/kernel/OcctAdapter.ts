@@ -319,6 +319,16 @@ export class OcctAdapter implements BrepKernel {
   async draft(params: Feature<'draft'>): Promise<TopologyMesh> {
     return this.run('tạo độ dốc', scope => { const selected = this.sameBody(params.faces, 'face'); const direction = normalize(params.pullDirection); const angle = radians(params.angleDeg); if (Math.abs(angle) >= Math.PI / 2) fail('Góc dốc phải nhỏ hơn 90 độ.'); const shape = scope.own(this.k.draft(this.singleSolid(selected.body, scope), selected.handles, angle, occt(direction), { origin: occt(vector(params.neutralOrigin)), normal: occt(direction) })); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
   }
+  // Biến đổi theo ma trận 3×4 hàng trước (cho phép tỷ lệ riêng từng trục); mặt và cạnh trả về dạng B-spline.
+  async transformMatrix(params: { id: string; bodyIds: string[]; matrix: number[]; copy: boolean }): Promise<TopologyMesh[]> {
+    return this.run('biến đổi theo ma trận', scope => {
+      const m = params.matrix; if (!Array.isArray(m) || m.length !== 12 || m.some(v => !Number.isFinite(v))) fail('Ma trận biến đổi không hợp lệ.');
+      const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+      if (!(det > 1e-12)) fail('Tỷ lệ phải lớn hơn 0.');
+      const results = params.bodyIds.map((id, index) => ({ id: params.copy ? `${params.id}:body:${index}` : id, handle: scope.own(this.k.generalTransform(this.body(id).handle, m)) }));
+      return this.commit(results, scope);
+    });
+  }
   async transform(params: Feature<'transform'>): Promise<TopologyMesh[]> {
     return this.run('di chuyển/xoay/tỷ lệ', scope => { positive(params.scaleFactor, 'Tỷ lệ'); vector(params.translationMm); vector(params.pivotMm); const results = params.bodyIds.map((id, index) => {
       let shape = scope.own(this.k.copy(this.body(id).handle)); if (params.scaleFactor !== 1) shape = scope.own(this.k.scale(shape, occt(params.pivotMm), params.scaleFactor)); shape = this.rotate(shape, params.rotationDeg, params.pivotMm, scope); shape = scope.own(this.k.translate(shape, ...params.translationMm)); return { id: params.copy ? `${params.id}:body:${index}` : id, handle: shape };

@@ -7,6 +7,8 @@ import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
 import type { replay, Step, PickInfo } from './kernel/replay';
 import { projectPoints, sanitizePlane, XY } from './sketchPlane';
+import { createGizmo } from './gizmo';
+import { matrixOf, type Xform } from './transformMath';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
@@ -17,6 +19,41 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   let filter:PickFilter='all', many:string[]=[];
   const bridge=new KernelBridge(workerSource,message=>send({type:'cadLost',message}));
   const meshes=new Map<string,THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>>();
+  // Xem trước biến đổi: các khối đang biến đổi được đặt theo ma trận, tay nắm nằm tại tâm xoay sau khi dịch.
+  const gizmo=createGizmo(group.parent??group);
+  let preview:{ids:string[];xform:Xform;gizmo:boolean}|null=null;
+  const upright=new THREE.Matrix4().makeRotationX(-Math.PI/2);
+  function applyPreview(){
+    for(const [id,m] of meshes){
+      if(preview&&preview.ids.includes(id)){
+        const r=matrixOf(preview.xform);
+        m.matrixAutoUpdate=false;
+        m.matrix.copy(upright).multiply(new THREE.Matrix4().set(...(r as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number])));
+        m.matrixWorldNeedsUpdate=true;
+      }else if(!m.matrixAutoUpdate){m.matrixAutoUpdate=true;m.updateMatrix()}
+    }
+    const targets=preview?bodies.filter(b=>preview!.ids.includes(b.bodyId)):[];
+    if(preview?.gizmo&&targets.length){
+      const p=preview.xform.pivot,t=preview.xform.translation;
+      const size=Math.max(8,...targets.map(b=>Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))))*.45;
+      gizmo.show([p[0]+t[0],p[1]+t[1],p[2]+t[2]],size);
+    }else gizmo.hide();
+    draw();
+  }
+  let dragBase:Xform|null=null;
+  function gizmoDown(ray:THREE.Ray){
+    if(!preview||!gizmo.begin(ray))return false;
+    dragBase=JSON.parse(JSON.stringify(preview.xform));return true;
+  }
+  function gizmoMove(ray:THREE.Ray){
+    const r=gizmo.move(ray);if(!r||!preview||!dragBase)return;
+    const next:Xform=JSON.parse(JSON.stringify(dragBase));
+    if(r.handle.kind==='move')next.translation[r.handle.axis]=Math.round((dragBase.translation[r.handle.axis]+r.delta)*100)/100;
+    else{const angle=dragBase.rotationDeg[r.handle.axis]+r.delta;next.rotationDeg=[0,0,0];next.rotationDeg[r.handle.axis]=((angle+540)%360)-180}
+    preview.xform=next;applyPreview();
+    send({type:'cadGizmo',translation:next.translation,rotationDeg:next.rotationDeg});
+  }
+  function gizmoUp(){gizmo.end();dragBase=null}
   function show(next:Bodies){
     for(const mesh of meshes.values()) dispose(mesh);
     meshes.clear(); bodies=next;
@@ -89,8 +126,15 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           try{await bridge.call('replay',[committed])}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
           throw error;
         }
-        show(next);committed=msg.steps;
+        show(next);committed=msg.steps;applyPreview();
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
+      }
+      if(msg.type==='cadPreview'){
+        const x=msg.xform as Xform|null;
+        const ok=(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n));
+        if(!gizmo.dragging)preview=x&&Array.isArray(msg.ids)&&msg.ids.length&&ok(x.translation)&&ok(x.rotationDeg)&&ok(x.pivot)&&Number.isFinite(x.scale)&&x.scale>0&&(!x.scaleAxes||ok(x.scaleAxes)&&x.scaleAxes.every(v=>v>0))
+          ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
+        applyPreview();
       }
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
       if(msg.type==='cadSelect'){
@@ -133,5 +177,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,pick,boxSelect,get active(){return active}};
+  return {receive,pick,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }
