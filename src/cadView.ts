@@ -139,6 +139,24 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     if(!result){send({type:'cadPick',id:null});return}
     send({type:'cadPick',id:bodyId,pick:filter==='body'?undefined:result});
   }
+  // Chạm hai lần: chọn cả khối dù bộ lọc đang là mặt, cạnh hay đỉnh.
+  function pickBody(hit?:THREE.Intersection){
+    const bodyId=hit?.object.userData.id;
+    send({type:'cadPick',id:bodies.some(v=>v.bodyId===bodyId)?bodyId:null,whole:true});
+  }
+  // Nhấn giữ: báo đối tượng dưới ngón tay và vị trí trên màn hình để mở trình đơn ngữ cảnh.
+  function context(hit:THREE.Intersection|undefined,x:number,y:number){
+    const bodyId=hit?.object.userData.id,b=bodies.find(v=>v.bodyId===bodyId);
+    let result=undefined;
+    if(hit&&b){const point=hit.object.worldToLocal(hit.point.clone());result=resolvePick(b,hit.faceIndex??-1,[point.x,point.y,point.z],filter==='body'?'all':filter)??undefined}
+    send({type:'cadContext',id:b?bodyId:null,pick:result,x,y});
+  }
+  // Hộp bao (tọa độ cảnh) của các khối được nêu và đang hiện; rỗng khi không có khối nào.
+  function boundsOf(ids:string[]){
+    const box=new THREE.Box3();
+    for(const id of ids){const m=meshes.get(id);if(m?.visible)box.expandByObject(m)}
+    return box;
+  }
   async function receive(msg:any){
     try{
       if(msg.type==='kernelStart'){ active=true;token=msg.token;receiver=new BinaryReceiver(msg.byteLength);send({type:'kernelAck',token,index:-1}); }
@@ -211,5 +229,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,pick,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
+  return {receive,pick,pickBody,context,boundsOf,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }
