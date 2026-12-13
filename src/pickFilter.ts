@@ -4,14 +4,16 @@ export type PickFilter = 'all' | 'body' | 'face' | 'edge' | 'vertex';
 export const PICK_FILTERS: readonly PickFilter[] = ['all', 'body', 'face', 'edge', 'vertex'];
 export const PICK_FILTER_LABELS: Record<PickFilter, string> = { all: 'Tất cả', body: 'Khối', face: 'Mặt', edge: 'Cạnh', vertex: 'Điểm' };
 
+import type { PlaneFrame } from './cad/schema.ts';
 type V3 = [number, number, number];
 export type PickBody = {
   bodyId: string;
-  faces: { startTriangle: number; triangleCount: number; areaMm2?: number }[];
+  faces: { startTriangle: number; triangleCount: number; areaMm2?: number; planeFrame?: PlaneFrame }[];
   edges: { points: ArrayLike<number>; lengthMm?: number }[];
   vertices: { position: V3 }[];
 };
-export type PickResult = { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number };
+// plane: hệ trục của mặt phẳng được chọn (để phác thảo trên mặt); point: tọa độ điểm được chọn.
+export type PickResult = { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number; plane?: PlaneFrame; point?: V3 };
 
 function segmentDistance2(p: V3, pts: ArrayLike<number>, i: number): number {
   const ax = pts[i - 3], ay = pts[i - 2], az = pts[i - 1], bx = pts[i], by = pts[i + 1], bz = pts[i + 2];
@@ -44,6 +46,9 @@ export function resolvePick(body: PickBody, triangle: number, point: V3, filter:
   }
   result.length = body.edges[result.edge]?.lengthMm ?? 0;
   result.area = body.faces[result.face]?.areaMm2 ?? 0;
+  const frame = body.faces[result.face]?.planeFrame;
+  if (frame) result.plane = { origin: [...frame.origin], normal: [...frame.normal], xAxis: [...frame.xAxis] };
+  if (result.vertex >= 0) result.point = [...body.vertices[result.vertex].position];
   return result;
 }
 

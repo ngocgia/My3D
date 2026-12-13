@@ -2,18 +2,19 @@ import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
+import {axes as planeAxes} from '../sketchPlane.ts';
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
 export type Step = Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number}
-  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]}&Options)
+  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
   | {id:string; name:string; type:'delete'; bodyId:string};
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
-export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number};
+export type PickInfo = {bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]};
 
 // Mỗi lần dựng bắt đầu từ trạng thái rỗng. Chỉ nối hoặc bỏ bước ở cuối,
 // để chỉ số mặt và cạnh luôn gắn với cùng chuỗi thao tác phía trước.
@@ -57,9 +58,12 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         }
         // Nhiều vùng kín (có thể có lỗ) được đùn hoặc quay cùng lúc; không có thì dùng một biên dạng.
         const profiles=f.regions?.length?f.regions.map((r,i)=>profileFromRegion(r,f.id+':'+i)):[makeProfile({kind:f.kind??'polygon',points:f.points},f.id)];
+        // Mặt phẳng phác thảo tùy chỉnh: đùn dời theo pháp tuyến một đoạn z, quay quanh trục Y cục bộ qua gốc.
+        const frame=f.plane?planeAxes(f.plane):undefined;
+        const extrudePlane:PlaneFrame=frame?{origin:frame.o.map((v,i)=>v+frame.z[i]*(f.z??0)) as PlaneFrame['origin'],normal:frame.z,xAxis:frame.x}:{origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]};
         result=f.type==='extrude'
-          ?await kernel.extrude({origin:[0,0,f.z??0],normal:[0,0,1],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
-          :await kernel.revolve({origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'revolve',axisOrigin:[0,0,0],axisDirection:[0,0,1],angleDeg:f.value});
+          ?await kernel.extrude(extrudePlane,profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:f.value,symmetric:!!f.symmetric,draftAngleDeg:0})
+          :await kernel.revolve(frame?{origin:frame.o,normal:frame.z,xAxis:frame.x}:{origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'revolve',axisOrigin:frame?frame.o:[0,0,0],axisDirection:frame?frame.y:[0,0,1],angleDeg:f.value});
         break;
       }
       case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': {

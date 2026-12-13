@@ -2,13 +2,15 @@
 // chữ nhật, tròn, elip. Mỗi nét giữ điểm gốc để sửa từng nét, kéo đỉnh và dựng lại sau khi mở.
 import { makeProfile, outlinePoints, type Outline, type Point, type Shape2D } from './profiles.ts';
 import type { SketchConstraint } from './cad/sketch.ts';
+import { sanitizePlane, type PlaneFrame } from './sketchPlane.ts';
 
 export type StrokeKind = 'line' | 'polyline' | Shape2D | 'arc3' | 'arcCenter' | 'rectCenter' | 'rect3' | 'regular' | 'slot' | 'spline' | 'bezier';
 // params: sweepDeg cho cung theo tâm (dương ngược chiều kim đồng hồ), sides cho đa giác đều, width cho rãnh.
 export type StrokeParams = { sweepDeg?: number; sides?: number; width?: number };
 export type Stroke = { id: string; kind: StrokeKind; points: Point[]; construction?: boolean; params?: StrokeParams };
 // constraints dùng mã phần tử: điểm `nét:chỉ số`, đoạn `nét/e chỉ số`, đường tròn `nét/c`. locked là các điểm bị khóa.
-export type SketchDraft = { version: 1; strokes: Stroke[]; constraints?: SketchConstraint[]; locked?: string[] };
+// plane: mặt phẳng phác thảo (mặc định XY); tọa độ nét là tọa độ cục bộ trên mặt phẳng đó.
+export type SketchDraft = { version: 1; strokes: Stroke[]; constraints?: SketchConstraint[]; locked?: string[]; plane?: PlaneFrame };
 export const STROKE_LABELS: Record<StrokeKind, string> = { line: 'Đoạn thẳng', polyline: 'Đường gấp khúc', polygon: 'Đa giác', rectangle: 'Chữ nhật', circle: 'Tròn', ellipse: 'Elip',
   arc3: 'Cung ba điểm', arcCenter: 'Cung theo tâm', rectCenter: 'Chữ nhật từ tâm', rect3: 'Chữ nhật ba điểm', regular: 'Đa giác đều', slot: 'Rãnh', spline: 'Spline', bezier: 'Đường cong điều khiển' };
 const ARC_SEGMENTS = 48;
@@ -187,6 +189,8 @@ export function sanitizeDraft(value: unknown): SketchDraft {
   const points = elementIds(out).points;
   const locked = Array.isArray(v.locked) ? [...new Set(v.locked.filter(id => typeof id === 'string' && points.has(id)))] : [];
   if (locked.length) out.locked = locked;
+  const plane = sanitizePlane(v.plane);
+  if (plane) out.plane = plane;
   return out;
 }
 
@@ -199,7 +203,7 @@ export function addStroke(draft: SketchDraft, stroke: Stroke): SketchDraft {
 }
 // Xóa nét kèm các ràng buộc và điểm khóa tham chiếu tới nó.
 export function removeStroke(draft: SketchDraft, id: string): SketchDraft {
-  const next: SketchDraft = { version: 1, strokes: draft.strokes.filter(s => s.id !== id) };
+  const next: SketchDraft = { version: 1, strokes: draft.strokes.filter(s => s.id !== id), ...(draft.plane ? { plane: draft.plane } : {}) };
   const constraints = validConstraints(next, draft.constraints), locked = (draft.locked ?? []).filter(p => !p.startsWith(id + ':'));
   if (constraints.length) next.constraints = constraints;
   if (locked.length) next.locked = locked;

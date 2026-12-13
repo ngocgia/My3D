@@ -6,6 +6,7 @@ import { KernelBridge } from './kernel/bridge';
 import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
 import type { replay, Step, PickInfo } from './kernel/replay';
+import { projectPoints, sanitizePlane, XY } from './sketchPlane';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
@@ -96,6 +97,12 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         many=Array.isArray(msg.ids)?msg.ids:[];
         for(const [id,mesh] of meshes)mesh.visible=!msg.hidden?.includes(id);
         highlight(msg.id,msg.pick);
+      }
+      // Chiếu cạnh đã chọn lên mặt phẳng phác thảo, trả về dãy điểm 2D cục bộ.
+      if(msg.type==='cadProjectEdge'){
+        const b=bodies.find(v=>v.bodyId===msg.bodyId),edge=b?.edges[msg.edge];
+        const plane=sanitizePlane(msg.plane)??XY;
+        send(edge?{type:'cadProjected',points:projectPoints(plane,edge.points)}:{type:'cadProjected',error:'Hãy chọn một cạnh để chiếu.'});
       }
       if(msg.type==='cadDrawing'){
         const ids=msg.id?[msg.id]:bodies.map(b=>b.bodyId);
