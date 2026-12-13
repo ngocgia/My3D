@@ -29,7 +29,7 @@ import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
 import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
 import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
-import {sigOf} from './topoRef';
+import {sigOf,type TopoSig} from './topoRef';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
@@ -38,13 +38,13 @@ import {addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
 const library=new ProjectLibrary(AsyncStorage);
 const source={html:viewportHtml};
-const defaults={push:'5',eang:'90',sx:'1',sy:'1',sz:'1',cx:'0',cy:'0',cz:'0',count2:'1',spacing2:'50',pangle:'360',poff:'10',pang:'45',qx:'0',qy:'0',qz:'0',gap:'2',copies:'3',stepx:'20',stepy:'0',dim:'10',slotw:'10',len:'10',offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
+const defaults={h2:'4',value2:'3',push:'5',eang:'90',sx:'1',sy:'1',sz:'1',cx:'0',cy:'0',cz:'0',count2:'1',spacing2:'50',pangle:'360',poff:'10',pang:'45',qx:'0',qy:'0',qz:'0',gap:'2',copies:'3',stepx:'20',stepy:'0',dim:'10',slotw:'10',len:'10',offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
 type Field=keyof typeof defaults;
 type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[];items?:ItemState;sketch?:SketchDraft};
 type Target={id:string;name:string};
 // projectId là dự án nhận kết quả lưu; opened tạo dự án mới chỉ khi dựng thành công.
 type Change={steps:Step[];future:Step[];save:boolean;projectId:string|null;opened?:Opened;switchTo?:Target};
-const labels={push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ lệ X',sy:'Tỷ lệ Y',sz:'Tỷ lệ Z',cx:'Tâm X',cy:'Tâm Y',cz:'Tâm Z',count2:'Số lượng hướng 2',spacing2:'Bước hướng 2',pangle:'Góc dãy (°)',poff:'Độ lệch mặt phẳng',pang:'Góc nghiêng (°)',qx:'X điểm',qy:'Y điểm',qz:'Z điểm',gap:'Độ lệch',copies:'Số bản',stepx:'Bước X',stepy:'Bước Y',dim:'Giá trị kích thước',slotw:'Bề rộng rãnh',len:'Chiều dài',offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
+const labels={h2:'Khoảng phía ngược (mm)',value2:'Khoảng vát thứ hai (mm)',push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ lệ X',sy:'Tỷ lệ Y',sz:'Tỷ lệ Z',cx:'Tâm X',cy:'Tâm Y',cz:'Tâm Z',count2:'Số lượng hướng 2',spacing2:'Bước hướng 2',pangle:'Góc dãy (°)',poff:'Độ lệch mặt phẳng',pang:'Góc nghiêng (°)',qx:'X điểm',qy:'Y điểm',qz:'Z điểm',gap:'Độ lệch',copies:'Số bản',stepx:'Bước X',stepy:'Bước Y',dim:'Giá trị kích thước',slotw:'Bề rộng rãnh',len:'Chiều dài',offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
 const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
 type IconName=keyof typeof icons;
@@ -402,6 +402,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [sections,setSections]=useState<Section[]>([]);
  const [ruled,setRuled]=useState(true);
  const [sym,setSym]=useState(false);
+ // Kiểu kết thúc đùn: khoảng cách, hai phía khác nhau, xuyên hết, tới một mặt.
+ const [extrudeEnd,setExtrudeEnd]=useState<'distance'|'two'|'through'|'until'>('distance');
+ const [untilFace,setUntilFace]=useState<{bodyId:string;index:number;ref?:TopoSig;label:string}|null>(null);
+ // Bộ chọn nhiều cạnh hoặc mặt trên cùng một khối cho bo, vát, khoét vỏ.
+ const [pickSet,setPickSet]=useState<{bodyId:string;kind:'edge'|'face';items:{index:number;ref?:TopoSig}[]}|null>(null);
+ const [chamfer2,setChamfer2]=useState(false),[outward,setOutward]=useState(false);
+ const [toolIds,setToolIds]=useState<string[]>([]),[keepOrig,setKeepOrig]=useState(false);
  const [mode,setMode]=useState<'new'|'union'|'subtract'|'intersect'>('new');
  const closedKind=!['line','polyline','arc3','arcCenter'].includes(kind);
  // Tham số của nét đang vẽ lấy từ ô nhập: số cạnh, góc quét, bề rộng rãnh.
@@ -434,11 +441,17 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(op==='loft'){if(draft.plane)return Alert.alert('Nối tầng hiện chỉ dùng mặt phẳng mặc định. Hãy chọn lại mặt phẳng XY.');append({...args,type:op,sections,ruled})}
    else if((op==='extrude'||op==='revolve')&&chosenRegions.length&&!stroke&&!points.length){
      const data=chosenRegions.slice(0,32).map(regionData);
-     append({...args,type:op,kind:'polygon',points:chosenRegions[0].outer,regions:data,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym,...(draft.plane?{plane:draft.plane}:{})});
+     append({...args,type:op,kind:'polygon',points:chosenRegions[0].outer,regions:data,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym&&extrudeEnd==='distance',...(draft.plane?{plane:draft.plane}:{}),...(op==='extrude'?endOptions():{})});
    }
    else if(!outline)return Alert.alert('Hãy chọn hoặc vẽ một hình kín làm biên dạng.');
    else if(op==='sweep'){if(draft.plane)return Alert.alert('Quét hiện chỉ dùng mặt phẳng mặc định. Hãy chọn lại mặt phẳng XY.');append({...args,type:op,outline,path:sweepPath})}
-   else append({...args,type:op,kind:outline.kind,points:outline.points,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym,...(draft.plane?{plane:draft.plane}:{})});
+   else append({...args,type:op,kind:outline.kind,points:outline.points,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym&&extrudeEnd==='distance',...(draft.plane?{plane:draft.plane}:{}),...(op==='extrude'?endOptions():{})});
+ }
+ function endOptions(){
+   if(extrudeEnd==='two')return {second:Math.max(0,num('h2'))};
+   if(extrudeEnd==='through')return {through:true};
+   if(extrudeEnd==='until'&&untilFace)return {until:{bodyId:untilFace.bodyId,index:untilFace.index,...(untilFace.ref?{ref:untilFace.ref}:{})}};
+   return {};
  }
  function projectDrawing(id?:string){
    lock(true);statusTo('Đang tính nét thấy và nét khuất…');post({type:'cadDrawing',id});
@@ -823,7 +836,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {!!sketchUndo.length&&btn('Hoàn tác nét',undoSketch)}
  </>}
  {valid&&!drawingPath&&<Text style={s.text}>Diện tích   {fmt(valid.areaMm2)} mm²{valid.oval?'   •   '+(kind==='circle'?'R '+fmt(valid.oval.rx):fmt(valid.oval.rx)+' × '+fmt(valid.oval.ry))+' mm':''}</Text>}
- {op==='extrude'&&<>{inputs('h','level')}{btn(sym?'Đối xứng qua cao độ':'Đùn một phía',()=>setSym(!sym),sym)}</>}
+ {op==='extrude'&&<>
+   <View style={s.row}>{([['distance','Khoảng cách'],['two','Hai phía'],['through','Xuyên hết'],['until','Tới mặt']] as const).map(([k,l])=>btn(l,()=>setExtrudeEnd(k),extrudeEnd===k,k==='until'&&!untilFace))}</View>
+   {extrudeEnd==='distance'&&<>{inputs('h','level')}{btn(sym?'Đối xứng qua cao độ':'Đùn một phía',()=>setSym(!sym),sym)}</>}
+   {extrudeEnd==='two'&&<>{inputs('h','h2','level')}<Text style={s.small}>Tổng chiều dày = khoảng đùn + khoảng phía ngược.</Text></>}
+   {extrudeEnd==='through'&&<>{inputs('level')}<Text style={s.small}>Đùn hai phía vượt qua toàn bộ vật thể đích, nên lỗ vẫn xuyên hết khi vật thể dày lên. Hợp với chế độ Trừ.</Text></>}
+   {extrudeEnd==='until'&&<>{inputs('level')}<Text style={s.small}>{untilFace?'Đùn tới '+untilFace.label+'. Khi mặt đích dịch chuyển, khối đùn tự cập nhật.':'Chọn mặt đích trong mục Sửa: chạm một mặt phẳng rồi bấm Dùng làm mặt đích.'}</Text></>}
+ </>}
  {op==='revolve'&&<><Text style={s.small}>Quay biên dạng XZ quanh trục Z. Vẽ về một phía của trục.</Text>{inputs('turn')}</>}
  {op==='loft'&&<>
  {inputs('level')}
@@ -843,27 +862,54 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.text}>Đích • {current.name}</Text>
  {pick?<><Text style={s.small}>Mặt sáng {fmt(pick.area??0)} mm² • Cạnh gần nhất màu cam {fmt(pick.length??0)} mm</Text>
  {inputs('value')}
- <View style={s.row}>{(['fillet','chamfer','shell','offsetFace'] as const).map((type,i)=>{
- const name=['Bo cạnh','Vát cạnh','Khoét vỏ','Dịch mặt'][i];const index=i<2?pick.edge:pick.face;const ref=sigOf(i<2?'edge':'face',pick);
- return btn(name,()=>append({...base,type,name,bodyId:selected,index,value:num('value'),...(ref?{ref}:{})}),false,index<0)
- })}</View>
+ {chamfer2&&inputs('value2')}
+ {(()=>{
+   // Bộ chọn nhiều: dùng khi cùng khối và cùng loại (cạnh cho bo, vát; mặt cho khoét vỏ).
+   const setFor=(kind:'edge'|'face')=>pickSet&&pickSet.bodyId===selected&&pickSet.kind===kind&&pickSet.items.length?pickSet.items:null;
+   const addToSet=(kind:'edge'|'face')=>{
+     const index=kind==='edge'?pick.edge:pick.face;if(index<0)return;
+     const ref=sigOf(kind,pick),base0=pickSet&&pickSet.bodyId===selected&&pickSet.kind===kind?pickSet.items:[];
+     if(base0.some(x=>x.index===index))return;
+     if(base0.length>=64)return Alert.alert('Tối đa 64 '+(kind==='edge'?'cạnh':'mặt')+' mỗi bước.');
+     setPickSet({bodyId:selected,kind,items:[...base0,{index,...(ref?{ref}:{})}]});
+   };
+   const edges=setFor('edge'),faces=setFor('face');
+   return <>
+     <View style={s.row}>
+       {btn('Thêm cạnh vào bộ chọn',()=>addToSet('edge'),false,pick.edge<0)}
+       {btn('Thêm mặt vào bộ chọn',()=>addToSet('face'),false,pick.face<0)}
+       {pickSet&&btn('Bỏ bộ chọn',()=>setPickSet(null))}
+     </View>
+     {pickSet&&<Text style={s.small}>{'Bộ chọn: '+pickSet.items.length+' '+(pickSet.kind==='edge'?'cạnh':'mặt')+' của '+(bodies.find(b=>b.bodyId===pickSet.bodyId)?.name??'khối')+'. Bo, vát hoặc khoét vỏ sẽ áp lên cả bộ trong một bước.'}</Text>}
+     <View style={s.row}>{(['fillet','chamfer','shell','offsetFace'] as const).map((type,i)=>{
+       const name=['Bo cạnh','Vát cạnh','Khoét vỏ','Dịch mặt'][i],kind=i<2?'edge':'face';
+       const list=type==='offsetFace'?null:kind==='edge'?edges:faces;
+       const single={index:kind==='edge'?pick.edge:pick.face,ref:sigOf(kind,pick)};
+       const [first,...more]=list??[single];
+       return btn(name+(list&&list.length>1?' ('+list.length+')':''),()=>append({...base,type,name,bodyId:selected,index:first.index,value:num('value'),...(first.ref?{ref:first.ref}:{}),...(more.length?{more}:{}),...(type==='chamfer'&&chamfer2?{value2:num('value2')}:{}),...(type==='shell'&&outward?{outward:true}:{})}),false,first.index<0)
+     })}</View>
+     <View style={s.row}>{btn('Vát hai khoảng',()=>setChamfer2(!chamfer2),chamfer2)}{btn('Khoét vỏ ra ngoài',()=>setOutward(!outward),outward)}</View>
+   </>;
+ })()}
  {pick.plane&&<><Text style={s.title}>Kéo mặt</Text>
  <Text style={s.small}>Kéo mũi tên cam trên mặt hoặc nhập khoảng; số dương đẩy ra theo pháp tuyến, số âm lùi vào.</Text>
  {inputs('push')}
  {btn('Áp dụng kéo mặt',()=>append({...base,type:'offsetFace',name:'Kéo mặt',bodyId:selected,index:pick.face,value:num('push'),...(sigOf('face',pick)?{ref:sigOf('face',pick)}:{})}),true,!Number.isFinite(num('push'))||num('push')===0)}</>}
  <Text style={s.title}>Phác thảo từ hình đã chọn</Text>
  <View style={s.row}>{btn('Phác thảo trên mặt này',()=>pick.plane&&setSketchPlane(pick.plane,true),false,!pick.plane)}
+ {btn('Dùng làm mặt đích để đùn tới',()=>{if(pick.plane&&pick.face>=0){const ref=sigOf('face',pick);setUntilFace({bodyId:selected,index:pick.face,...(ref?{ref}:{}),label:'một mặt của '+(current?.name??'khối')});setExtrudeEnd('until');statusTo('Đã chọn mặt đích để đùn tới')}},false,!pick.plane)}
  {btn('Ghi nhớ mặt',()=>{if(pick.plane){setRememberedPlane(pick.plane);statusTo('Đã ghi nhớ mặt thứ nhất')}},false,!pick.plane)}
  {btn('Mặt phẳng giữa hai mặt',()=>{try{if(pick.plane&&rememberedPlane)setSketchPlane(midPlane(rememberedPlane,pick.plane),true)}catch(e){Alert.alert('Mặt phẳng',e instanceof Error?e.message:'')}},false,!pick.plane||!rememberedPlane)}
  {btn('Chiếu cạnh lên phác thảo',()=>post({type:'cadProjectEdge',bodyId:pick.bodyId,edge:pick.edge,plane:draft.plane}),false,pick.edge<0)}
  {pick.point&&btn('Dùng điểm này cho mặt phẳng',()=>setPlanePts(q=>[...q.slice(-2),pick.point!]))}</View>
  {!pick.plane&&pick.face>=0&&<Text style={s.small}>Mặt cong không dùng làm mặt phẳng phác thảo.</Text>}
  </>:<Text style={s.small}>Chạm vào mặt khối gần cạnh muốn chọn để bo, vát, khoét vỏ hoặc dịch mặt.</Text>}
- {bodies.length>1&&<><Text style={s.small}>Chọn khối công cụ • Khối này sẽ được dùng hết sau phép tính.</Text>
- <View style={s.row}>{bodies.filter(b=>b!==current).map(b=><View key={b.bodyId}>{btn(b.name,()=>setTool(b.bodyId),tool===b.bodyId)}</View>)}</View>
+ {bodies.length>1&&<><Text style={s.small}>{'Chọn một hoặc nhiều khối công cụ • '+(keepOrig?'Giữ lại khối đích và khối công cụ, kết quả là khối mới.':'Khối công cụ sẽ được dùng hết sau phép tính.')}</Text>
+ <View style={s.row}>{bodies.filter(b=>b!==current).map(b=><View key={b.bodyId}>{btn(b.name,()=>setToolIds(ids=>ids.includes(b.bodyId)?ids.filter(x=>x!==b.bodyId):[...ids,b.bodyId]),toolIds.includes(b.bodyId))}</View>)}</View>
  <View style={s.row}>{(['union','subtract','intersect'] as const).map((operation,i)=>{
- const name=['Hợp','Trừ','Giao'][i];return btn(name,()=>append({...base,type:'boolean',name,operation,targetBodyId:selected,toolBodyIds:[tool],keepOriginals:false}),false,!tool||tool===selected)
- })}</View></>}
+ const name=['Hợp','Trừ','Giao'][i],chosen=toolIds.filter(id=>id!==selected&&bodies.some(b=>b.bodyId===id));
+ return btn(name+(chosen.length>1?' '+chosen.length+' khối':''),()=>{append({...base,type:'boolean',name,operation,targetBodyId:selected,toolBodyIds:chosen,keepOriginals:keepOrig});setToolIds([])},false,!chosen.length)
+ })}{btn('Giữ khối gốc',()=>setKeepOrig(!keepOrig),keepOrig)}</View></>}
  {btn('Xóa khối',()=>append({...base,type:'delete',bodyId:selected,name:'Xóa '+current.name}))}
  </>}
  {tab===3&&!!targets.length&&<>

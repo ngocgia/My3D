@@ -14,6 +14,8 @@ export function readsOf(step: Step): string[] {
     if (typeof v === 'string' && v) out.push(v);
     else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string') out.push(x);
   }
+  const until = (step as { until?: { bodyId?: unknown } }).until;
+  if (until && typeof until.bodyId === 'string') out.push(until.bodyId);
   return [...new Set(out)];
 }
 // Bước có tạo ra vật thể mang mã này không.
@@ -123,10 +125,10 @@ export function paramsOf(step: Step): Param[] {
         : [p('width', 'Đường kính (mm)', { min: 0 }), p('height', 'Chiều cao (mm)', { min: 0 })];
       return [...size, ...xyz('position', 'Vị trí', step), ...xyz('rotationDeg', 'Góc', step)];
     }
-    case 'extrude': return [p('value', 'Khoảng đùn (mm)'), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...profileParams(step)];
+    case 'extrude': return [...(step.through || step.until ? [] : [p('value', 'Khoảng đùn (mm)')]), ...(step.second !== undefined && !step.through && !step.until ? [p('second', 'Khoảng đùn phía ngược (mm)', { min: 0 })] : []), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...profileParams(step)];
     case 'revolve': return [p('value', 'Góc quay (°)', { min: -360, max: 360 }), ...profileParams(step)];
     case 'fillet': return [p('value', 'Bán kính bo (mm)', { min: 0 })];
-    case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 })];
+    case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 }), ...(step.value2 !== undefined ? [p('value2', 'Khoảng vát thứ hai (mm)', { min: 0 })] : [])];
     case 'shell': return [p('value', 'Độ dày vỏ (mm)', { min: 0 })];
     case 'offsetFace': return [p('value', 'Khoảng dịch mặt (mm)')];
     case 'transform': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), p('scaleFactor', 'Tỷ lệ', { min: 0 })];

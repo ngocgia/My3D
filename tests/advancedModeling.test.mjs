@@ -1,0 +1,100 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
+import { workerSource } from '../src/kernel/workerSource.ts';
+import { parseMy3dFile, serializeCadDocument } from '../src/cadFile.ts';
+import { paramsOf, readsOf } from '../src/historyOps.ts';
+import { sigOf } from '../src/topoRef.ts';
+
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
+function kernel(t) {
+  const w = new Worker(`
+  const {parentPort}=require('node:worker_threads');
+  globalThis.self=globalThis;globalThis.location={href:'blob:null/my3d'};globalThis.WorkerGlobalScope=Object;
+  globalThis.postMessage=(v,b)=>parentPort.postMessage(v,b);globalThis.process=undefined;
+  ${workerSource}
+  parentPort.on('message',data=>globalThis.onmessage({data}));`, { eval: true });
+  t.after(() => w.terminate());
+  let id = 0;
+  const raw = m => new Promise(resolve => { w.once('message', resolve); w.postMessage({ ...m, id: ++id }); });
+  const replay = async steps => { const r = await raw({ type: 'call', method: 'replay', args: [steps] }); if (!r.ok) throw Error(r.error); return r.data; };
+  return { raw, replay };
+}
+const box = (id, size = [20, 20, 20], pos = [0, 0, 0]) => ({ id, type: 'primitive', name: 'Hộp ' + id, suppressed: false, kind: 'box', width: size[0], depth: size[1], height: size[2], position: pos, rotationDeg: [0, 0, 0], outputBodyId: id });
+const disc = (id, d, extra = {}) => ({ id, type: 'extrude', name: 'Đùn ' + id, points: [[0, 0], [d / 2, 0]], kind: 'circle', value: 10, ...extra });
+const size = b => b.boundingBox.max.map((v, i) => v - b.boundingBox.min[i]);
+const faceWith = (b, normal, pick) => b.faces.map((f, i) => [f, i]).filter(([f]) => f.planeFrame && normal.every((v, k) => Math.abs(f.planeFrame.normal[k] - v) < 1e-9)).sort((x, y) => pick(x[0].planeFrame.origin, y[0].planeFrame.origin))[0];
+const verticalEdges = b => b.edges.map((e, i) => [e, i]).filter(([e]) => { const p = e.points, n = p.length; return Math.abs(p[n - 1] - p[2]) > 1 && Math.hypot(p[n - 3] - p[0], p[n - 2] - p[1]) < 1e-9; });
+
+// Một bộ dựng dùng chung cho cả tệp; tắt sau khi chạy hết (đăng ký ở cấp tệp, không trong từng ca).
+const k = kernel({ after });
+test('khởi động bộ dựng', async () => {
+  const wasm = await readFile('assets/kernel/occt-wasm.wasm');
+  assert.ok((await k.raw({ type: 'init', wasm: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) })).ok);
+});
+
+test('đùn hai phía khác nhau, xuyên hết và tới một mặt', async () => {
+  // 10 mm một phía và 4 mm phía ngược: tổng 14 mm.
+  const [two] = await k.replay([disc('e', 10, { second: 4 })]);
+  near(size(two)[2], 14, 1e-6); near(two.boundingBox.min[2], -4, 1e-6);
+  // Xuyên hết: lỗ vẫn xuyên khi khối đích dày lên.
+  for (const h of [20, 50]) {
+    const [b] = await k.replay([box('a', [20, 20, h]), disc('c', 6, { mode: 'subtract', target: 'a', through: true })]);
+    near(b.volumeMm3, 400 * h - Math.PI * 9 * h, 0.05 * h);
+  }
+  // Tới mặt: đùn từ z = 0 tới mặt trên của khối đặt cao 30 mm, rồi dời khối thì khối đùn đổi theo.
+  const target = steps => k.replay(steps);
+  const base = [box('t', [10, 10, 5], [40, 0, 25])];
+  const [tb] = await target(base);
+  const [top, index] = faceWith(tb, [0, 0, 1], (a, b) => b[2] - a[2]);
+  const until = { bodyId: 't', index, ref: sigOf('face', { plane: top.planeFrame }) };
+  const list = await target([...base, disc('u', 8, { until })]);
+  near(size(list.find(b => b.bodyId.startsWith('u:'))).at(2), 30, 1e-6);
+  const moved = await target([{ ...base[0], position: [40, 0, 45] }, disc('u', 8, { until })]);
+  near(size(moved.find(b => b.bodyId.startsWith('u:'))).at(2), 50, 1e-6);
+  assert.deepEqual(readsOf(disc('u', 8, { until })), ['t'], 'bước đùn tới mặt phụ thuộc khối chứa mặt đích');
+  assert.deepEqual(paramsOf(disc('u', 8, { until })).map(q => q.path), ['profile.d'], 'đùn tới mặt không có ô khoảng đùn');
+  // Mặt đích không song song: báo lỗi rõ.
+  const side = faceWith(tb, [1, 0, 0], () => 0);
+  const bad = await k.raw({ type: 'call', method: 'replay', args: [[...base, disc('u', 8, { until: { bodyId: 't', index: side[1] } })]] });
+  assert.equal(bad.ok, false); assert.match(bad.error, /song song/); assert.equal(bad.stepId, 'u');
+});
+
+test('bo nhiều cạnh một bước, vát hai khoảng, khoét vỏ nhiều mặt mở và ra ngoài', async () => {
+  const [a] = await k.replay([box('a')]);
+  const vert = verticalEdges(a).slice(0, 2);
+  const one = (await k.replay([box('a'), { id: 'f', type: 'fillet', name: 'Bo', bodyId: 'a', index: vert[0][1], value: 3 }]))[0];
+  const both = (await k.replay([box('a'), { id: 'f', type: 'fillet', name: 'Bo hai cạnh', bodyId: 'a', index: vert[0][1], value: 3, more: [{ index: vert[1][1] }] }]))[0];
+  const cut = 8000 - one.volumeMm3;
+  near(cut, (9 - Math.PI * 9 / 4) * 20, 1e-3);
+  near(8000 - both.volumeMm3, 2 * cut, 1e-3);
+  // Vát 2 và 3 mm trên cạnh dài 20 mm: bỏ đi lăng trụ tam giác 0,5 × 2 × 3 × 20.
+  const ch = (await k.replay([box('a'), { id: 'v', type: 'chamfer', name: 'Vát', bodyId: 'a', index: vert[0][1], value: 2, value2: 3 }]))[0];
+  near(8000 - ch.volumeMm3, 60, 1e-3);
+  // Khoét vỏ bỏ mặt trên và mặt dưới, dày 2 mm: còn bốn thành.
+  const topF = faceWith(a, [0, 0, 1], () => 0)[1], botF = faceWith(a, [0, 0, -1], () => 0)[1];
+  const sh = (await k.replay([box('a'), { id: 's', type: 'shell', name: 'Vỏ', bodyId: 'a', index: topF, more: [{ index: botF }], value: 2 }]))[0];
+  near(sh.volumeMm3, 8000 - 16 * 16 * 20, 1e-2);
+  near(size(sh)[0], 20, 1e-6);
+  // Khoét ra ngoài: giữ lòng trong 20 mm, ngoài lớn thêm đúng độ dày.
+  const out = (await k.replay([box('a'), { id: 's', type: 'shell', name: 'Vỏ ngoài', bodyId: 'a', index: topF, value: 2, outward: true }]))[0];
+  near(size(out)[0], 24, 1e-5); near(size(out)[1], 24, 1e-5);
+  // Mặt ngoài được bù theo khoảng cách nên các cạnh ngoài bo tròn: thể tích nhỏ hơn hộp vuông góc một chút.
+  assert.ok(out.volumeMm3 < 24 * 24 * 22 - 8000 && out.volumeMm3 > 0.95 * (24 * 24 * 22 - 8000), String(out.volumeMm3));
+});
+
+test('hợp nhiều khối công cụ, giữ khối gốc và lưu các tùy chọn mới trong tệp', async () => {
+  const three = [box('a'), box('b', [20, 20, 20], [15, 0, 0]), box('c', [20, 20, 20], [30, 0, 0])];
+  const merged = await k.replay([...three, { id: 'u', type: 'boolean', name: 'Hợp', suppressed: false, operation: 'union', targetBodyId: 'a', toolBodyIds: ['b', 'c'], keepOriginals: false }]);
+  assert.deepEqual(merged.map(b => b.bodyId), ['a']);
+  near(size(merged[0])[0], 50, 1e-6);
+  const kept = await k.replay([...three, { id: 'u', type: 'boolean', name: 'Hợp', suppressed: false, operation: 'union', targetBodyId: 'a', toolBodyIds: ['b', 'c'], keepOriginals: true }]);
+  assert.equal(kept.length, 4, 'giữ ba khối gốc và thêm khối kết quả');
+  const steps = [box('a'), disc('e', 10, { second: 4, until: undefined }), { id: 'v', type: 'chamfer', name: 'Vát', bodyId: 'a', index: 0, value: 2, value2: 3, more: [{ index: 1, ref: { dir: [0, 0, 1] } }] }, { id: 's', type: 'shell', name: 'Vỏ', bodyId: 'a', index: 0, value: 2, outward: true }, disc('x', 4, { mode: 'subtract', target: 'a', through: true })];
+  const doc = parseMy3dFile(serializeCadDocument({ name: 'Thử dựng nâng cao', unit: 'mm', steps, bodies: [] }));
+  assert.ok(doc.ok, doc.error);
+  const back = doc.document.steps;
+  assert.equal(back[1].second, 4); assert.equal(back[2].value2, 3); assert.deepEqual(back[2].more, [{ index: 1, ref: { dir: [0, 0, 1] } }]);
+  assert.equal(back[3].outward, true); assert.equal(back[4].through, true);
+});
