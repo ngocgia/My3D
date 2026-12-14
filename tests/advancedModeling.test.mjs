@@ -179,3 +179,83 @@ test('Hoàn tác và làm lại sau khi sửa hộp, đùn cắt xuyên và bo c
   near(await volume(h.past.at(-1)),a);
   near(await volume(h.future.at(-1)),c);
 });
+
+import {mergeHistory,checkMerge} from '../src/mergeHistory.ts';
+import {repairReference} from '../src/repairReference.ts';
+import {setFromText} from '../src/paramVars.ts';
+
+test('Hợp nhất BREP giữ nguyên mã, hình học và cho phép sửa tiếp sau khi mở lại',async()=>{
+  const file=parseMy3dFile(await readFile('docs/cad05/De05.my3d','utf8')).document;
+  const before=await k.replay(file.steps);
+  const merged=await mergeHistory(before,async id=>{
+    const response=await k.raw({type:'call',method:'exportBrepBody',args:[id]});
+    assert.ok(response.ok,response.error);
+    return response.data;
+  });
+  assert.equal(merged.length,2);
+  const opened=parseMy3dFile(serializeCadDocument({...file,steps:merged}));
+  assert.ok(opened.ok,opened.error);
+  const after=await k.replay(opened.document.steps);
+  checkMerge(before,after);
+  assert.equal(opened.document.items.bodies.hop.name,'De05');
+  const [first]=await k.replay([...merged,{type:'delete',id:'x',name:'Xóa',bodyId:merged[1].outputBodyId}]);
+  assert.equal(first.bodyId,'hop');
+  checkMerge(before,await k.replay(file.steps));
+  assert.throws(()=>checkMerge(before,after.slice(1)),/hợp nhất/);
+  await assert.rejects(mergeHistory(before,async()=>new Uint8Array(900000)),/dung lượng/);
+});
+
+test('Báo đúng cạnh phụ bị mất và sửa mặt đích đùn mà không thay bước gốc',async()=>{
+  const base=box('a'), [b]=await k.replay([base]);
+  const [[,i],[,j]]=verticalEdges(b);
+  const bad={id:'bo',name:'Bo hai cạnh',type:'fillet',index:i,bodyId:'a',value:1,more:[{index:9999}]};
+  const issue=await k.raw({type:'call',method:'replay',args:[[base,bad]]});
+  assert.equal(issue.lost,true);assert.equal(issue.slot,1);assert.equal(issue.stepId,'bo');
+  assert.match(issue.error,/Bo hai cạnh/);
+  const pick={bodyId:'a',edge:j,axis:[[0,0,0],[0,0,1]]};
+  assert.throws(()=>repairReference(bad,1,{...pick,edge:i}),/đã được dùng/);
+  assert.throws(()=>repairReference(bad,1,{...pick,bodyId:'b'}),/đúng vật thể/);
+  const ok=repairReference(bad,1,pick);
+  assert.equal(ok.index,i);assert.equal(bad.more[0].index,9999);
+  assert.ok((await k.replay([base,ok]))[0].volumeMm3<b.volumeMm3);
+  const [top,face]=faceWith(b,[0,0,1],(a,b)=>b[2]-a[2]);
+  const hole=disc('d',4,{until:{bodyId:'a',index:999}});
+  const lost=await k.raw({type:'call',method:'replay',args:[[base,hole]]});
+  assert.ok(lost.lost);
+  const fixed=repairReference(hole,lost.slot,{bodyId:'a',face,plane:top.planeFrame});
+  assert.equal(hole.until.index,999);
+  near(size((await k.replay([base,fixed]))[1])[2],20);
+});
+
+test('Chỉnh thông số từng loại bước, dựng lại từ tệp và giữ nguyên bản gốc khi bỏ bản nháp',async()=>{
+  const plane={origin:[0,0,10],normal:[0,0,1],xAxis:[1,0,0]};
+  const outline={kind:'circle',points:[[0,0],[2,0]]};
+  const move={bodyIds:['a'],translationMm:[10,0,0],rotationDeg:[0,0,0],pivotMm:[0,0,0],copy:false};
+  const cases=[
+    [box('b'),'width',27],
+    [disc('d',6),'profile.d',8],
+    [{type:'revolve',kind:'rectangle',points:[[3,0],[5,4]],value:90},'value',180],
+    [{type:'loft',sections:[{outline,z:0},{outline,z:10}],ruled:true},'sections.1.outline.profile.d',6],
+    [{type:'sweep',outline,path:[[0,0],[0,10]]},'path.1.1',14],
+    ...['fillet','chamfer','shell','offsetFace'].map(type=>[{type,bodyId:'a',index:0,value:1},'value',2]),
+    [{type:'transform',...move,scaleFactor:1},'translationMm.0',20],
+    [{type:'transformAxes',...move,scaleAxes:[1,1,1]},'scaleAxes.1',2],
+    [{type:'patternLinear',bodyIds:['a'],direction:[1,0,0],count:2,spacingMm:30},'count',3],
+    [{type:'patternCircular',bodyIds:['a'],axisOrigin:[40,0,0],axisDirection:[0,0,1],count:2,totalAngleDeg:360},'count',3],
+    [{type:'mirror',bodyIds:['a'],plane,mergeResult:false},'plane.origin.2',30],
+    [{type:'splitBody',bodyId:'a',plane,keepBoth:true},'plane.origin.2',12]
+  ];
+  const signature=list=>list.map(b=>[b.bodyId,b.volumeMm3,b.boundingBox].map(v=>JSON.stringify(v)));
+  for(const [spec,path,n] of cases){
+    const original={id:'m',name:'Thử',suppressed:false,...spec};
+    const before=JSON.stringify(original);
+    const draft=setFromText(original,{[path]:String(n)},{});
+    assert.equal(JSON.stringify(original),before,spec.type);
+    const input=[box('a'),original], old=await k.replay(input);
+    const parsed=parseMy3dFile(serializeCadDocument({name:'Thử',unit:'mm',steps:[input[0],draft]}));
+    assert.ok(parsed.ok,spec.type+' '+parsed.error);
+    const next=await k.replay(parsed.document.steps);
+    assert.notDeepEqual(signature(next),signature(old),spec.type);
+    if(spec.type==='transform')near(next[0].boundingBox.min[0],10);
+  }
+});

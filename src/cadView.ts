@@ -1,3 +1,4 @@
+import { mergeHistory, checkMerge } from './mergeHistory';
 import { edgePlane, type ConstructItem } from './construct';
 import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
@@ -235,14 +236,23 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         send({type:'kernelAck',token,index:msg.index});
         if(done){const buffer=receiver.take();receiver=undefined;await bridge.initialize(buffer);send({type:'cadReady'})}
       }
+      if(msg.type==='cadMerge'){
+        const steps=await mergeHistory(bodies,id=>bridge.call<Uint8Array>('exportBrepBody',[id]));
+        send({type:'cadMerged',steps});
+      }
       if(msg.type==='cadBuild'){
         let next:Bodies;
-        try{next=await bridge.call<Bodies>('replay',[msg.steps])}
+        try{
+          next=await bridge.call<Bodies>('replay',[msg.steps]);
+          if(msg.merge)checkMerge(bodies,next);
+        }
         catch(error){
-          try{await bridge.call('replay',[committed])}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
+          try{show(await bridge.call<Bodies>('replay',[committed]))}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
           throw error;
         }
-        show(next);committed=msg.steps;pushState=null;showPush();applyPreview();
+        show(next);
+        if(msg.previewReference){send({type:'cadReferenceReady'});return}
+        committed=msg.steps;pushState=null;showPush();applyPreview();
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
       }
       if(msg.type==='cadPush'&&!push.dragging){
@@ -289,7 +299,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           await new Promise(resolve=>setTimeout(resolve,10));
         }
       }
-    }catch(e){const st=e as {stepId?:string;lost?:boolean};send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.',stepId:st?.stepId,lost:!!st?.lost})}
+    }catch(e){const st=e as {stepId?:string;lost?:boolean;slot?:number};send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.',stepId:st?.stepId,lost:!!st?.lost,slot:st?.slot})}
   }
   // Chọn các khối hiển thị theo vùng quét; dùng 8 góc hộp bao chiếu lên màn hình.
   function boxSelect(rect:ScreenRect,project:(v:THREE.Vector3)=>[number,number]){

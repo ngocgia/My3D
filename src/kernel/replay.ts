@@ -1,3 +1,4 @@
+import type { ReplayCache } from './replayCache.ts';
 import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
@@ -8,7 +9,7 @@ import {activeSteps} from '../historyOps.ts';
 import {refProblem,type TopoSig} from '../topoRef.ts';
 import {KernelError} from './OcctAdapter.ts';
 // Lỗi gắn với một bước lịch sử; lost: chỉ số cạnh hoặc mặt không còn trỏ đúng đối tượng.
-export class StepError extends KernelError { readonly stepId:string; readonly lost:boolean; constructor(message:string,stepId:string,lost:boolean){super(message,lost?'STALE_REFERENCE':'GEOMETRY_FAILED');this.stepId=stepId;this.lost=lost} }
+export class StepError extends KernelError { readonly stepId:string; readonly lost:boolean; readonly slot:number; constructor(message:string,stepId:string,lost:boolean,slot=0){super(message,lost?'STALE_REFERENCE':'GEOMETRY_FAILED');this.stepId=stepId;this.lost=lost;this.slot=slot} }
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
 type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 
@@ -23,43 +24,50 @@ export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'
   | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame; second?:number; through?:boolean; until?:{bodyId:string;index:number;ref?:TopoSig}}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
-  | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[]}
+  | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[];outputBodyId?:string}
   | {id:string; name:string; type:'delete'; bodyId:string}
   // Biến đổi có tỷ lệ riêng từng trục: tỷ lệ quanh tâm, xoay X, Y, Z quanh tâm rồi dịch.
   | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean; axisRotation?:{origin:[number,number,number];direction:[number,number,number];deg:number}}) & StepFlags;
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
 export type PickInfo = {cylinder?:{axis:import('../construct.ts').Axis;radius:number;at:[number,number,number]}; edgePlane?:PlaneFrame; approximate?:boolean; bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
 
-// Mỗi lần dựng bắt đầu từ trạng thái rỗng. Chỉ nối hoặc bỏ bước ở cuối,
-// để chỉ số mặt và cạnh luôn gắn với cùng chuỗi thao tác phía trước.
-export async function replay(kernel:OcctAdapter, steps:Step[]) {
+// Luôn bắt đầu từ mô hình rỗng để phép dịch và xoay không bị cộng dồn.
+export async function replay(kernel:OcctAdapter, steps:Step[], cache?:ReplayCache) {
   if(steps.length>256) throw Error('Vượt giới hạn lịch sử.');
   kernel.disposeAll();
   const bodies=new Map<string,TopologyMesh>(), names=new Map<string,string>();
-  for(const f of activeSteps(steps).run){
+  const {run}=activeSteps(steps);
+  cache?.begin(run);
+  for(const f of run){
     let result:TopologyMesh[];
     try{
+    const key=cache?.key(f)??'';
+    const saved=await cache?.reuse(kernel,f,key);
+    if(saved)result=saved;
+    else {
     switch(f.type){
       case 'import': {
         const blocks=f.chunks.map(decodeBase64);
         const data=new Uint8Array(blocks.reduce((n,b)=>n+b.length,0));
         let offset=0;
         for(const block of blocks){data.set(block,offset);offset+=block.length}
-        result=await kernel.importFormat(data,f.format,f.id);
+        if(f.outputBodyId){
+          if(f.format!=='brep'||bodies.has(f.outputBodyId))throw Error('Khối hợp nhất không hợp lệ hoặc trùng mã.');
+          result=[await kernel.restoreBrepBody(f.outputBodyId,data)];
+        }else result=await kernel.importFormat(data,f.format,f.id);
         break;
       }
       case 'primitive': result=[await kernel.createPrimitive(f)]; break;
       case 'boolean':
         result=await kernel.booleanOp(f);
-        if(!f.keepOriginals) for(const id of f.toolBodyIds) bodies.delete(id);
         break;
-      case 'delete': kernel.disposeBody(f.bodyId); bodies.delete(f.bodyId); continue;
+      case 'delete': kernel.disposeBody(f.bodyId); result=[]; break;
       case 'transform': result=await kernel.transform(f); break;
       case 'transformAxes': result=await kernel.transformMatrix({id:f.id,bodyIds:f.bodyIds,copy:f.copy,matrix:affine12(matrixOf({translation:f.translationMm,rotationDeg:f.rotationDeg,pivot:f.pivotMm,scale:1,scaleAxes:f.scaleAxes,axisRotation:f.axisRotation}))}); break;
       case 'mirror': result=await kernel.mirror(f); break;
       case 'patternLinear': result=await kernel.patternLinear(f); break;
       case 'patternCircular': result=await kernel.patternCircular(f); break;
-      case 'splitBody': result=await kernel.splitBody(f); bodies.delete(f.bodyId); break;
+      case 'splitBody': result=await kernel.splitBody(f); break;
       case 'loft':case 'sweep':case 'extrude':case 'revolve': {
         const common={id:f.id,name:f.name,suppressed:false,sketchFeatureId:f.id,profileIds:[f.id],mode:f.mode??'new',targetBodyIds:f.target?[f.target]:[]};
         if(f.type==='loft'){
@@ -112,9 +120,9 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
         const b=bodies.get(f.bodyId);
         if(!b)throw new StepError(`Bước "${f.name}": không còn vật thể cần sửa.`,f.id,false);
         const kind=f.type==='fillet'||f.type==='chamfer'?'edge':'face',picks=[{index:f.index,ref:f.ref},...(f.more??[])];
-        for(const p of picks){
+        for(const [slot,p] of picks.entries()){
           const problem=refProblem(b,kind,p.index,p.ref);
-          if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu: ${problem}. Hãy chọn lại.`,f.id,true);
+          if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu ${kind==='edge'?'cạnh':'mặt'} thứ ${slot+1}: ${problem}. Hãy chọn lại.`,f.id,true,slot);
         }
         if(f.type==='offsetFace'&&picks.length>1)throw new StepError(`Bước "${f.name}": dịch mặt chỉ nhận một mặt mỗi bước.`,f.id,false);
         const common={id:f.id,name:f.name,suppressed:false,bodyId:f.bodyId};
@@ -129,6 +137,10 @@ export async function replay(kernel:OcctAdapter, steps:Step[]) {
       }
       default: throw Error('Bước không hợp lệ.');
     }
+    cache?.save(kernel,f,key,result);
+    }
+    if(f.type==='delete'||f.type==='splitBody')bodies.delete(f.bodyId);
+    if(f.type==='boolean'&&!f.keepOriginals)for(const id of f.toolBodyIds)bodies.delete(id);
     }catch(error){
       if(error instanceof StepError)throw error;
       // Thông báo kiểm tra do chính bộ dựng lại viết (Error thường) và lỗi nhân dựng hình được giữ nguyên; lỗi lạ thì báo chung.

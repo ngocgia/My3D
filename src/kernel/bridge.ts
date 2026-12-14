@@ -20,7 +20,7 @@ export class KernelBridge {
       if (!pending) return;
       this.pending.delete(response.id); clearTimeout(pending.timer);
       if (response.ok) pending.resolve(response.data);
-      else pending.reject(Object.assign(Error(response.error), { stepId: response.stepId, lost: response.lost }));
+      else pending.reject(Object.assign(Error(response.error), { stepId: response.stepId, lost: response.lost, slot: response.slot }));
     };
     this.worker.onerror = () => this.fail('Bộ dựng hình đã dừng. Bạn có thể nạp lại dự án để tiếp tục.');
     try {

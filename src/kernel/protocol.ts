@@ -13,7 +13,7 @@ export type KernelRequest =
   | { id: number; type: 'dispose' };
 export type KernelResponse =
   | { id: number; ok: true; data: unknown }
-  | { id: number; ok: false; error: string; stepId?: string; lost?: boolean };
+  | { id: number; ok: false; error: string; stepId?: string; lost?: boolean; slot?: number };
 export interface KernelInitialization { capabilities: BrepKernelCapabilities; stats: unknown; }
 export type KernelRemote = {
   [K in keyof BrepKernel]: BrepKernel[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : BrepKernel[K];

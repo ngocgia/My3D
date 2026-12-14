@@ -125,7 +125,7 @@ export function sanitizeStep(raw: unknown): Step {
   if (s.suppressed === true) step.suppressed = true;
   if (s.stop === true) step.stop = true;
   if (isObject(s.exprs)) {
-    const entries = Object.entries(s.exprs as Record<string, unknown>).filter(([k, v]) => /^[A-Za-z]+(\.[A-Za-z0-9]+)*$/.test(k) && k.length <= 40 && typeof v === 'string' && v.trim() && v.length <= 200).slice(0, 32);
+    const entries = Object.entries(s.exprs as Record<string, unknown>).filter(([k, v]) => /^[A-Za-z]+(\.[A-Za-z0-9]+)*$/.test(k) && k.length <= 40 && typeof v === 'string' && v.trim() && v.length <= 200).slice(0, 160);
     if (entries.length) step.exprs = Object.fromEntries(entries) as Record<string, string>;
   }
   return step;
@@ -228,6 +228,10 @@ function sanitizeStepBody(raw: unknown): Step {
         try { decodeBase64(c as string); } catch { fail('Dữ liệu nhập bị hỏng.'); }
         return c as string;
       });
+      if (s.outputBodyId !== undefined) {
+        if (s.format !== 'brep') fail('Khối hợp nhất phải có dữ liệu BREP.');
+        return { ...head, type: 'import', format: 'brep', chunks, outputBodyId: id(s.outputBodyId, 'Vật thể') };
+      }
       return { ...head, type: 'import', format: s.format as 'step', chunks };
     }
     case 'delete':
@@ -250,7 +254,12 @@ export function checkReferences(steps: Step[]): void {
     seen.add(s.id);
     switch (s.type) {
       case 'primitive': add(s.outputBodyId); break;
-      case 'import': prefixes.add(s.id + ':nhap:'); break;
+      case 'import':
+        if (s.outputBodyId) {
+          if (exists(s.outputBodyId)) fail('Trùng mã khối hợp nhất.');
+          add(s.outputBodyId);
+        } else prefixes.add(s.id + ':nhap:');
+        break;
       case 'boolean':
         need(s.targetBodyId, i); s.toolBodyIds.forEach(b => need(b, i));
         if (s.toolBodyIds.includes(s.targetBodyId)) fail('Bước ' + (i + 1) + ' dùng cùng một vật thể làm đích và công cụ.');

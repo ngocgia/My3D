@@ -36,3 +36,7 @@ Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết qu
 ## 14/12/2026 · CAD 05b
 
 Đã sửa lỗi hoàn tác trong 4b0bad0 và khôi phục WebView khi Android thu hồi tiến trình trong lúc chọn tệp. [Báo cáo thử trên máy ảo 4 GB và nhân CAD](docs/kiem-thu-cad-05.md). Đạt 131/131 bài kiểm thử. Lộ trình đạt 32/183, G1 đạt 16/16. #92 còn mở để kiểm tra đủ loại bước có tham số. Đã gửi yêu cầu rà soát 4b0bad0 cho Antigravity, chưa nhận báo cáo mới.
+
+## 14/12/2026 · CAD 06
+
+Nghiệm thu #92, #102 và #106. Sửa chọn lại và hủy ở #105, còn phân biệt cạnh song song, mặt cùng hướng và đường cong. Đạt 136/136 kiểm thử. [Báo cáo và ảnh thử](docs/kiem-thu-cad-06.md). Đã gửi Antigravity IDE yêu cầu rà soát độc lập, chưa có phản hồi mới trong ANTIGRAVITY_REVIEW.md. Lộ trình đạt 35/183.

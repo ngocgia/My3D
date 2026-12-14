@@ -125,23 +125,33 @@ export function paramsOf(step: Step): Param[] {
         : [p('width', 'Đường kính (mm)', { min: 0 }), p('height', 'Chiều cao (mm)', { min: 0 })];
       return [...size, ...xyz('position', 'Vị trí', step), ...xyz('rotationDeg', 'Góc', step)];
     }
+    case 'loft': return step.sections.flatMap(({outline},i)=>[
+      p('sections.'+i+'.z','Cao độ mặt cắt '+(i+1)+' (mm)'),
+      ...outlineParams(outline,'sections.'+i+'.outline','Mặt cắt '+(i+1)+' · ')
+    ]);
+    case 'sweep': return [...outlineParams(step.outline,'outline',''),...step.path.flatMap((_,i)=>
+      ['X','Z'].map((axis,j)=>p('path.'+i+'.'+j,'Điểm dẫn '+(i+1)+' · '+axis+' (mm)')))];
+    case 'mirror': case 'splitBody': return xyz('plane.origin','Gốc mặt phẳng',step);
     case 'extrude': return [...(step.through || step.until ? [] : [p('value', 'Khoảng đùn (mm)')]), ...(step.second !== undefined && !step.through && !step.until ? [p('second', 'Khoảng đùn phía ngược (mm)', { min: 0 })] : []), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...profileParams(step)];
     case 'revolve': return [p('value', 'Góc quay (°)', { min: -360, max: 360 }), ...profileParams(step)];
     case 'fillet': return [p('value', 'Bán kính bo (mm)', { min: 0 })];
     case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 }), ...(step.value2 !== undefined ? [p('value2', 'Khoảng vát thứ hai (mm)', { min: 0 })] : [])];
     case 'shell': return [p('value', 'Độ dày vỏ (mm)', { min: 0 })];
     case 'offsetFace': return [p('value', 'Khoảng dịch mặt (mm)')];
-    case 'transform': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), p('scaleFactor', 'Tỷ lệ', { min: 0 })];
-    case 'transformAxes': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), ...['X', 'Y', 'Z'].map((a, i) => p(`scaleAxes.${i}`, `Tỷ lệ ${a}`, { min: 0 })), ...(step.axisRotation ? [p('axisRotation.deg', 'Góc quanh trục (°)', { min: -360, max: 360 })] : [])];
+    case 'transform': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), ...xyz('pivotMm', 'Tâm', step), p('scaleFactor', 'Tỷ lệ', { min: 0 })];
+    case 'transformAxes': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), ...xyz('pivotMm', 'Tâm', step), ...['X', 'Y', 'Z'].map((a, i) => p(`scaleAxes.${i}`, `Tỷ lệ ${a}`, { min: 0 })), ...(step.axisRotation ? [p('axisRotation.deg', 'Góc quanh trục (°)', { min: -360, max: 360 })] : [])];
     case 'patternLinear': return [p('count', 'Số bản', { integer: true, min: 1 }), p('spacingMm', 'Khoảng cách (mm)'), ...(step.secondCount !== undefined ? [p('secondCount', 'Số bản hướng 2', { integer: true, min: 1 }), p('secondSpacingMm', 'Khoảng cách hướng 2 (mm)')] : [])];
-    case 'patternCircular': return [p('count', 'Số bản', { integer: true, min: 2 }), p('totalAngleDeg', 'Góc trải (°)', { min: -360, max: 360 })];
+    case 'patternCircular': return [...xyz('axisOrigin','Gốc trục',step),p('count', 'Số bản', { integer: true, min: 2 }), p('totalAngleDeg', 'Góc trải (°)', { min: -360, max: 360 })];
     default: return [];
   }
 }
 // Kích thước của biên dạng phác thảo đã dùng để đùn hoặc quay: đường kính tròn, cạnh chữ nhật,
 // trục elip, đường kính vùng tròn. Sửa ở đây thì khối 3D dựng lại theo biên dạng mới.
 type Profiled = Extract<Step, { type: 'extrude' | 'revolve' }>;
-function profileParams(step: Profiled): Param[] {
+function outlineParams(outline: import('./profiles.ts').Outline, prefix: string, label: string): Param[] {
+  return profileParams(outline).map(q=>({...q,path:prefix+'.'+q.path,label:label+q.label}));
+}
+function profileParams(step: Pick<Profiled,'regions'|'points'|'kind'>): Param[] {
   if (step.regions?.length) return step.regions.flatMap((r, i) => r.oval && Math.abs(r.oval.rx - r.oval.ry) < 1e-9
     ? [{ path: `regions.${i}.d`, label: step.regions!.length > 1 ? `Đường kính vùng ${i + 1} (mm)` : 'Đường kính biên dạng (mm)', value: 2 * r.oval.rx, min: 0 }] : []);
   const [a, b] = step.points;
@@ -177,6 +187,8 @@ export function withParams(step: Step, values: Record<string, number>): Step {
     if (q.integer && !Number.isInteger(v)) throw Error(`${q.label} phải là số nguyên.`);
     if (q.min !== undefined && (q.min === 0 ? v <= 0 : v < q.min)) throw Error(`${q.label} phải ${q.min === 0 ? 'lớn hơn 0' : 'từ ' + q.min + ' trở lên'}.`);
     if (q.max !== undefined && v > q.max) throw Error(`${q.label} không được vượt ${q.max}.`);
+    const nested = /^(sections\.\d+\.outline|outline)\.(profile\.[dwh])$/.exec(path);
+    if (nested) { setProfile(get(next,nested[1]) as Record<string,unknown>,nested[2],v); continue; }
     if (path.startsWith('profile.') || /^regions\.\d+\.d$/.test(path)) { setProfile(next, path, v); continue; }
     const keys = path.split('.'), last = keys.pop()!;
     const holder = keys.reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, next);

@@ -1,6 +1,8 @@
 import { replay, StepError, type Step } from './replay';
 import { KernelError, OcctAdapter } from './OcctAdapter';
 import { KERNEL_METHODS, type KernelRequest, type KernelResponse } from './protocol';
+import { ReplayCache } from './replayCache';
+let cache = new ReplayCache();
 let adapter: OcctAdapter | null = null;
 let queue = Promise.resolve();
 const scope = globalThis as unknown as {
@@ -22,10 +24,19 @@ async function receive(message: KernelRequest) {
       await adapter.initialize();
       data = { capabilities: adapter.capabilities, stats: adapter.getStats() };
     } else if (message.type === 'dispose') {
-      adapter?.dispose(); adapter = null;
+      adapter?.dispose(); adapter = null;cache=new ReplayCache();
     } else {
       if (!adapter || !KERNEL_METHODS.includes(message.method)) throw Error('Công cụ chưa sẵn sàng.');
-      if(message.method==='replay') data=await replay(adapter,message.args[0] as Step[]);
+      if(message.method==='replay'){
+        const steps=message.args[0] as Step[];
+        try{data=await replay(adapter,steps,cache)}
+        catch(e){
+          const retry=cache.hits>0;
+          cache=new ReplayCache();
+          if(!retry)throw e;
+          data=await replay(adapter,steps);
+        }
+      }
       else {
       const method = (adapter as unknown as Record<string, unknown>)[message.method];
       if (typeof method !== 'function') throw Error('Công cụ này chưa được hỗ trợ.');
@@ -34,7 +45,7 @@ async function receive(message: KernelRequest) {
     }
     scope.postMessage({ id: message.id, ok: true, data }, [...buffersOf(data)]);
   } catch (error) {
-    const step = error instanceof StepError ? { stepId: error.stepId, lost: error.lost } : {};
+    const step = error instanceof StepError ? { stepId: error.stepId, lost: error.lost, slot: error.slot } : {};
     scope.postMessage({ id: message.id, ok: false, error: error instanceof KernelError ? error.message : 'Không thể thực hiện thao tác dựng hình. Hãy kiểm tra lựa chọn và kích thước.', ...step });
   }
 }

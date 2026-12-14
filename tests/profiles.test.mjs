@@ -86,3 +86,45 @@ test('Chiếu khối có lỗ, lọc nét trùng và xuất PDF, SVG, DXF đơn 
  assert.match(dxf(views[0],true),/NET_KHUAT/);
  assert.doesNotMatch(dxf(views[0],false),/NET_KHUAT/);
 });
+
+import {ReplayCache} from '../src/kernel/replayCache.ts';
+
+test('Chỉ tính lại nhánh bị sửa, dịch 10 thành 20 mm và đối chiếu với dựng từ đầu',async()=>{
+ const cache=new ReplayCache();
+ const a={...primitive,id:'a',kind:'box',name:'Đế'};
+ const b={...a,id:'b',outputBodyId:'khac',position:[50,0,0]};
+ const move=x=>({type:'transform',id:'d',name:'Dịch',bodyIds:['b'],translationMm:[x,0,0],rotationDeg:[0,0,0],pivotMm:[0,0,0],scaleFactor:1,copy:false});
+ const bo={type:'fillet',name:'Bo',id:'bo',bodyId:'b',index:0,value:1};
+ const signature=list=>list.map(m=>[m.bodyId,m.boundingBox,m.volumeMm3,m.surfaceAreaMm2,m.faces.length,m.edges.length]);
+ await replay(kernel,[a,move(10),b,bo],cache);
+ const steps=[a,move(20),b,bo];
+ const changed=await replay(kernel,steps,cache);
+ assert.equal(cache.hits,2);
+ near(changed[0].boundingBox.min[0],10);
+ near(changed[0].boundingBox.max[0],30);
+ assert.deepEqual(signature(changed),signature(await replay(kernel,steps)));
+ const repeated=await replay(kernel,steps,cache);
+ assert.equal(cache.hits,4);
+ near(repeated[0].volumeMm3,changed[0].volumeMm3);
+ const disabled=new ReplayCache(1);
+ await replay(kernel,steps,disabled);
+ await replay(kernel,steps,disabled);
+ assert.equal(disabled.hits,0);
+});
+
+test('Bộ nhớ đệm vô hiệu hóa phép khoét khi khối công cụ đổi kích thước',async()=>{
+ const cache=new ReplayCache();
+ const original=JSON.parse(await readFile('docs/cad05/De05.my3d','utf8')).steps;
+ const before=await replay(kernel,original,cache);
+ const steps=structuredClone(original);
+ steps[1].width+=2;
+ const changed=await replay(kernel,steps,cache);
+ assert.equal(cache.hits,2);
+ assert.notEqual(changed[0].volumeMm3,before[0].volumeMm3);
+ const cold=await replay(kernel,steps);
+ near(changed[0].volumeMm3,cold[0].volumeMm3);
+ const hot=await replay(kernel,steps,cache);
+ assert.equal(cache.hits,5);
+ assert.deepEqual(hot.map(b=>b.bodyId),cold.map(b=>b.bodyId));
+ assert.equal(kernel.getStats().bodyCount,2);
+});
