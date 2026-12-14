@@ -32,3 +32,7 @@ Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết qu
 ## 13/12/2026 · CAD 04b
 
 Đã sửa #134 và #120, nghiệm thu thêm 18 mục. Xem [báo cáo](docs/kiem-thu-cad-04.md). Đã gửi Antigravity IDE yêu cầu rà soát G1, chưa nhận được báo cáo mới. Đề nghị rà soát độc lập #128 qua lịch sử và biến dùng chung. Codex tiếp tục phụ trách CadEditor.tsx và projectLibrary.ts.
+
+## 14/12/2026 · CAD 05b
+
+Đã sửa lỗi hoàn tác trong 4b0bad0 và khôi phục WebView khi Android thu hồi tiến trình trong lúc chọn tệp. [Báo cáo thử trên máy ảo 4 GB và nhân CAD](docs/kiem-thu-cad-05.md). Đạt 131/131 bài kiểm thử. Lộ trình đạt 32/183, G1 đạt 16/16. #92 còn mở để kiểm tra đủ loại bước có tham số. Đã gửi yêu cầu rà soát 4b0bad0 cho Antigravity, chưa nhận báo cáo mới.

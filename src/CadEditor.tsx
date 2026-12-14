@@ -86,6 +86,17 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [points,setPoints]=useState<[number,number][]>([]);
  const [axis,setAxis]=useState(0);
  const pending=useRef<Change|null>(null);
+ // Android có thể thu hồi tiến trình WebView khi đang chọn tệp.
+ const [generation,setGeneration]=useState(0);
+ const epoch=useRef(0);
+ const recovering=useRef(false);
+ function restartViewport(){
+   if(!alive.current||generation!==epoch.current)return;
+   loader.current?.cancel();loader.current=null;transfer.current=null;
+   if(recovering.current){error('Không thể khôi phục vùng vẽ. Hãy mở lại chế độ CAD.',true);return}
+   recovering.current=true;lock(true);fail(false);progressTo(0);
+   statusTo('Đang khôi phục vùng vẽ…');setGeneration(++epoch.current);
+ }
  const loader=useRef<NativeKernelLoader|null>(null);
  const transfer=useRef<{bytes:BinaryReceiver;ext:string}|null>(null);
  const current=bodies.find(b=>b.bodyId===selected);
@@ -124,11 +135,15 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      }
    }
    const updated=reset?emptyHistory():advance(edits,{steps,variables:items.variables},action);
-   pending.current={steps:next,edits:updated,save,projectId:extra.switchTo?.id??projectId,...extra};lock(true);statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next});
+   pending.current={steps:next,edits:updated,save,projectId:extra.switchTo?.id??projectId,...extra};
+   lock(true);
+   if(recovering.current)return;
+   statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next});
  }
- function error(message:string,fatal=false){pending.current=null;transfer.current=null;lock(false);statusTo(message);fail(fatal);Alert.alert('My3D',message)}
+ function error(message:string,fatal=false){recovering.current=false;pending.current=null;transfer.current=null;lock(false);statusTo(message);fail(fatal);Alert.alert('My3D',message)}
  async function message(e:WebViewMessageEvent){
    try{
+     if(generation!==epoch.current)return;
      const m=JSON.parse(e.nativeEvent.data);
      switch(m.type){
        case 'ready':
@@ -138,6 +153,12 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          statusTo('Đang nạp bộ dựng hình…');await loader.current.load();break;
        case 'kernelAck': loader.current?.acknowledge(m.token,m.index);break;
        case 'cadReady':{
+         if(recovering.current){
+           post({type:'cadFilter',mode:pickFilter});post({type:'cadBoxMode',enabled:boxMode});
+           if(!initial){post({type:'cadBuild',steps});break}
+           recovering.current=false;
+           if(pending.current){post({type:'cadBuild',steps:pending.current.steps});break}
+         }
          const id=await library.activeId();
          const entry=id?await library.get(id):await library.create(project.name,project.solids.length<=128?imported():[]);
          if(!entry){build([]);break}
@@ -185,6 +206,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          break;
        case 'cadBoxSelect':if(Array.isArray(m.ids)){setMany(m.ids.filter((id:unknown)=>typeof id==='string'));select('');setPick(undefined)}break;
        case 'cadBuilt':{
+         if(recovering.current){
+           recovering.current=false;setBodies(m.bodies);post({type:'view',view:'iso'});
+           // Chỉ xử lý tệp vừa chọn sau khi đã có mô hình dự phòng.
+           if(pending.current){statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:pending.current.steps})}
+           else{lock(false);statusTo('Đã khôi phục vùng vẽ')}
+           break;
+         }
          const next=pending.current;if(!next)return;
          pending.current=null;
          if(next.rollback){setPick(undefined);setBodies(m.bodies);lock(false);statusTo('Đã giữ nguyên dự án hiện tại');break}
@@ -231,6 +259,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
        }
        case 'cadLost':case 'error':error(m.message,true);break;
        case 'cadError':
+         if(recovering.current){error(m.message,true);break}
          if(initial){
            const target=pending.current?.switchTo;
            pending.current=null;lock(false);fail(true);statusTo(m.message);
@@ -283,7 +312,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          }break;
        }
      }
-   }catch{if(alive.current)error(initial?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial)}
+   }catch{if(alive.current&&generation===epoch.current)error(initial||recovering.current?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial||recovering.current)}
  }
  function btn(label:string,action:()=>void,active=false,disabled=false){
    return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={({pressed})=>[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45},pressed&&{opacity:.65}]}><Text style={[s.text,active&&{color:'#fff',fontWeight:'700'}]}>{label}</Text></Pressable>
@@ -727,7 +756,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor})},[prefs.theme]);
  useEffect(()=>{post({type:'cadLabels',enabled:prefs.dims})},[prefs.dims]);
  return <InkContext.Provider value={pal.icon}><View style={{flex:1,backgroundColor:pal.canvas}}>
- <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
+ <WebView<object> key={generation} ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={restartViewport}/>
  {sketch&&<SketchPad focusId={sketchFocus} points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
    onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
    onMove={movePointConstrained} constrain={constrainMode?{picked,onPick:pickElement}:undefined}

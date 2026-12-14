@@ -1,14 +1,14 @@
 # My3D • Lộ trình và checklist 183 hạng mục
 
-**Cập nhật 13/12/2026** · [Nhật ký bàn giao](#ban-giao)
+**Cập nhật 14/12/2026** · [Nhật ký bàn giao](#ban-giao)
 
 Mốc ban đầu là mã nguồn `4ba92ca`, bản My3D-CAD-02 và 39 bài kiểm thử. Các màu dưới đây phản ánh mốc đó. Những mục đã có mã nhưng còn chờ thử nghiệm được ghi riêng trong nhật ký. Số ô đã tích chỉ tính các mục đã nghiệm thu.
 
 ## Bắt đầu phiên tiếp theo
 
 1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên khác.
-2. **Ưu tiên hoàn tác khi chỉnh thông số #92.** Trong [mẫu thử](docs/cad04/CAD04-xuat.my3d), sửa chiều rộng hộp từ 40 lên 50 mm. Hoàn tác phải trả về 40 mm và giữ đủ năm bước. Bản CAD 04 gỡ bước nhập cuối thay vì phục hồi kích thước. Tiếp tục thử làm lại, đổi dự án và khôi phục phiên bản để tránh lẫn lịch sử.
-3. **Kiểm tra tiếp G1 và G4.** Đối chiếu [báo cáo CAD 04](docs/kiem-thu-cad-04.md). Kiểm tra #127 đổi tên vật thể, #128 khóa vật thể qua cả lịch sử và #130 lọc theo loại. Dùng biến và công thức cho hai kích thước, lưu phiên bản rồi đổi biến để thử lại #134 trên tablet thật.
+2. **Tiếp tục #92.** Lỗi hoàn tác làm mất bước cuối đã được sửa. Kiểm tra các loại bước còn lại, gồm cả Hủy và làm lại. Đối chiếu [báo cáo CAD 05b](docs/kiem-thu-cad-05.md).
+3. **Kiểm tra tiếp G4.** Ưu tiên #102 và #105. Dùng biến và công thức cho hai kích thước, lưu phiên bản rồi đổi biến để thử lại #134 trên tablet thật.
 4. **Đối chiếu #86–#91 trên máy thật.** Chạm thân trụ nghiêng để tạo trục tâm và mặt tiếp tuyến. Chọn hai đỉnh để dựng trục, thử cả hai điểm trùng nhau. Ghi nhớ mặt đầu rồi chọn mặt thứ hai để dựng giao tuyến, thử cả hai mặt song song. Thử mặt vuông góc trên đoạn thẳng, cung tròn và đường cong tự do. Trong Vật thể, đổi tên, ẩn, hiện, dùng để phác thảo hoặc xoay. Mở lại dự án và so sánh. Với #87, cần lấy tiếp tuyến trực tiếp từ đường cong tại tham số gần điểm chạm để thay phần xấp xỉ.
 5. Ghi kết quả máy ảo và hai máy thật riêng rẽ vào nhật ký. Chỉ đánh dấu khi có bằng chứng theo tiêu chí bên dưới.
 
@@ -59,10 +59,10 @@ Lưu, mở, nhân bản và phục hồi thiết kế mà không ghi đè dự �
 ### Quản lý vật thể và lựa chọn
 
 - [x] **#126** 🔵 **Thư mục nhóm vật thể** — Chuyển hai khối vào nhóm và ẩn hiện cả nhóm.
-- [ ] **#127** 🔴 **Đổi tên từng vật thể** — Tên tồn tại qua dựng lại, hoàn tác và mở tệp.
-- [ ] **#128** 🔵 **Khóa vật thể chống chỉnh sửa** — Chặn sửa, dịch và xóa đến khi mở khóa.
+- [x] **#127** 🔴 **Đổi tên từng vật thể** — Tên tồn tại qua dựng lại, hoàn tác và mở tệp.
+- [x] **#128** 🔵 **Khóa vật thể chống chỉnh sửa** — Chặn sửa, dịch và xóa đến khi mở khóa.
 - [x] **#129** 🟠 **Lưu trạng thái ẩn hiện vật thể** — Ẩn một khối, dựng thêm khối khác và mở lại vẫn giữ trạng thái.
-- [ ] **#130** 🔵 **Quản lý riêng khối, phác thảo, trục và mặt phẳng** — Lọc theo loại, chọn và định vị đúng phần tử trong vùng vẽ.
+- [x] **#130** 🔵 **Quản lý riêng khối, phác thảo, trục và mặt phẳng** — Lọc theo loại, chọn và định vị đúng phần tử trong vùng vẽ.
 - [x] **#131** 🔴 **Tìm kiếm vật thể theo tên** — Tìm theo một phần tên tiếng Việt, xóa bộ lọc để hiện đủ.
 - [x] **#132** 🔴 **Chọn nhiều vật thể bằng vùng quét** — Kéo vùng, kiểm tra tập được chọn và khả năng bỏ chọn.
 - [x] **#133** 🔴 **Lọc lựa chọn theo mặt, cạnh, điểm và khối** — Mỗi bộ lọc chỉ cho chọn đúng loại hình học.
@@ -174,17 +174,17 @@ Dùng dự án mẫu từ G1, phác thảo từ G2. Chỉ bật tính lại từ
 
 - [ ] **#92** 🟠 **Chỉnh thông số mọi bước lịch sử** — Mở và sửa từng loại bước có tham số, hủy không đổi kết quả.
 - [x] **#93** 🟠 **Sửa kích thước khối đã tạo** — Đổi chiều rộng hộp và đường kính trụ đã lưu mà không dựng lại bằng tay.
-- [ ] **#94** 🔴 **Sửa phác thảo gốc và cập nhật khối 3D** — Đổi đường kính phác thảo từ 10 thành 15 mm, khối đùn đổi theo.
-- [ ] **#95** 🟠 **Tự cập nhật bước phụ thuộc** — Sửa bước đầu, kiểm tra đùn, cắt và bo phía sau vẫn đúng.
+- [x] **#94** 🔴 **Sửa phác thảo gốc và cập nhật khối 3D** — Đổi đường kính phác thảo từ 10 thành 15 mm, khối đùn đổi theo.
+- [x] **#95** 🟠 **Tự cập nhật bước phụ thuộc** — Sửa bước đầu, kiểm tra đùn, cắt và bo phía sau vẫn đúng.
 - [x] **#96** 🔵 **Tạm vô hiệu hóa bước (Suppress)** — Tắt và bật lại một bước, khôi phục đúng kết quả ban đầu.
 - [x] **#97** 🟠 **Chèn điểm dừng lịch sử (Breakpoint)** — Đặt, dịch và bỏ điểm dừng mà không mất bước phía sau.
 - [x] **#98** 🔴 **Sắp xếp lại bước lịch sử** — Cho đổi thứ tự hai bước độc lập, chặn đảo quan hệ phụ thuộc.
-- [ ] **#99** 🔴 **Sao chép bước lịch sử** — Bản sao có mã riêng, sửa nó không thay đổi bước gốc.
-- [ ] **#100** 🔴 **Đổi tên bước lịch sử** — Tên tiếng Việt còn nguyên sau khi mở lại.
+- [x] **#99** 🔴 **Sao chép bước lịch sử** — Bản sao có mã riêng, sửa nó không thay đổi bước gốc.
+- [x] **#100** 🔴 **Đổi tên bước lịch sử** — Tên tiếng Việt còn nguyên sau khi mở lại.
 - [x] **#101** 🔴 **Lọc lịch sử theo vật thể** — Chọn một khối và chỉ hiển thị các bước liên quan.
 - [ ] **#102** 🔴 **Hợp nhất lịch sử thiết kế** — Giữ hình học và thông báo tác động trước khi gộp.
-- [ ] **#103** 🔵 **Biến tham số dùng chung** — Tạo biến, dùng ở hai kích thước và đổi giá trị một lần.
-- [ ] **#104** 🟠 **Liên kết kích thước bằng công thức** — Lưu biểu thức theo biến, tự tính lại và từ chối vòng phụ thuộc.
+- [x] **#103** 🔵 **Biến tham số dùng chung** — Tạo biến, dùng ở hai kích thước và đổi giá trị một lần.
+- [x] **#104** 🟠 **Liên kết kích thước bằng công thức** — Lưu biểu thức theo biến, tự tính lại và từ chối vòng phụ thuộc.
 - [ ] **#105** 🟠 **Cảnh báo và sửa lỗi mất tham chiếu** — Chỉ rõ bước lỗi, cho chọn lại mặt hoặc cạnh, không âm thầm đổi đích.
 - [ ] **#106** 🟠 **Chỉ tính lại các bước bị ảnh hưởng** — So sánh với dựng từ đầu, sửa dịch 10 thành 20 mm phải ra 20 mm, không ra 30 mm.
 
@@ -366,3 +366,4 @@ Khi thay đổi ứng dụng, đóng gói bằng `npm.cmd run android:build` và
 | 13/12/2026 | #87, #124, #125, #134 | #87 đã có lệnh dựng vuông góc cạnh. #124 và #125 đã giữ mặt phác thảo chưa có nét và hình phụ trong tệp. Đã thử xuất nhập bằng mã, nhân bản và mở lại thư viện. | #87 còn xấp xỉ trên đường cong tự do. Cần thử chia sẻ và nhập tệp thật qua Android. Ưu tiên #134 để đồng bộ dữ liệu phụ khi phục hồi. |
 | 13/12/2026 | #134, #119–#126, #129, #131–#133 | Codex sửa sao lưu ở `92526ad` và ảnh thu nhỏ ở `74af9b1`. Nghiệm thu 13 mục G1 trên máy ảo 4 GB và bằng kiểm thử tự động. [Báo cáo CAD 04](docs/kiem-thu-cad-04.md). | Còn #127, #128, #130. Chưa thử trên tablet thật. |
 | 13/12/2026 | #93, #96–#98, #101 | Sửa hộp và trụ, tắt bước, di chuyển điểm dừng, đổi thứ tự và lọc lịch sử. [Bằng chứng](docs/kiem-thu-cad-04.md). 123/123 kiểm thử đạt. | Ưu tiên #92 vì hoàn tác sau sửa thông số đang gỡ bước cuối lịch sử. |
+| 14/12/2026 | #92, #94, #95, #99, #100, #103, #104, #127, #128, #130 | Nghiệm thu 9 mục, hoàn tất G1 theo tiêu chí thử. Sửa hoàn tác và lỗi mất vùng vẽ khi mở tệp. [Báo cáo CAD 05b](docs/kiem-thu-cad-05.md). | #92 còn phải kiểm tra mọi loại bước có tham số. Chưa thử máy thật. |

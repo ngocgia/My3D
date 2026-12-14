@@ -105,3 +105,21 @@ test('nhân dựng hình: tạm tắt, điểm dừng, sửa kích thước và 
   assert.equal(doc.document.steps[2].name, 'Dịch đế máy');
   assert.equal(doc.document.steps[0].stop, undefined);
 });
+
+test('Dựng lại bản sao có kích thước riêng và tên tiếng Việt sau khi mở tệp', async t => {
+  const k = kernel(t);
+  const wasm = await readFile('assets/kernel/occt-wasm.wasm');
+  await k.send({ type: 'init', wasm: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) });
+  const source = box('goc');
+  const steps = renameStep(duplicateStep([source], 0, 'sao'), 'sao', 'Đế đỡ ống');
+  steps[1] = withParams(steps[1], { width: 25 });
+  const opened = parseMy3dFile(serializeCadDocument({ name: 'Hai đế', unit: 'mm', steps, bodies: [] }));
+  assert.ok(opened.ok, opened.error);
+  const restored = opened.document.steps;
+  assert.deepEqual(restored.map(s => [s.id, s.name]), [['goc', 'Hộp goc'], ['sao', 'Đế đỡ ống']]);
+  const bodies = await k.call('replay', restored);
+  assert.equal(bodies.length, 2);
+  for (const [id, volume] of [['goc', 1000], ['sao', 2500]]) {
+    assert.ok(Math.abs(bodies.find(b => b.bodyId === id).volumeMm3 - volume) < 1e-5);
+  }
+});

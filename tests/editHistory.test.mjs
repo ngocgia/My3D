@@ -5,7 +5,7 @@ import {advance, affectedLocks, emptyHistory, MAX_EDITS} from '../src/editHistor
 import {parseMy3dFile,serializeCadDocument} from '../src/cadFile.ts';
 import {setSuppressed,setStop,withParams} from '../src/historyOps.ts';
 import {renameBody,setBodyLocked,displayName} from '../src/itemState.ts';
-import {applyFormulas} from '../src/paramVars.ts';
+import {applyFormulas,evaluateVariables,setFromText} from '../src/paramVars.ts';
 
 const {document:doc}=parseMy3dFile(readFileSync('docs/cad05/Thu05.my3d','utf8'));
 const {steps,items}=doc;
@@ -69,4 +69,21 @@ test('Tên vật thể theo mã khối giữ qua sửa biến, hoàn tác và xu
     assert.equal(opened.sketch.strokes.length,2);
     assert.equal(opened.steps.length,5);
   }
+});
+
+test('Liên kết hai kích thước, mở tệp Android và phát hiện biến phụ thuộc vòng',()=>{
+  const created=[{name:'rong',expr:'40'}];
+  const box=setFromText({...steps[0],exprs:undefined},{width:'rong',depth:'rong - 10'},evaluateVariables(created).values);
+  const saved=parseMy3dFile(readFileSync('docs/cad05/De05.my3d','utf8')).document;
+  assert.deepEqual(saved.items.variables,created);
+  assert.deepEqual(saved.steps[0].exprs,box.exprs);
+  assert.equal(saved.items.bodies.hop.name,'De05');
+  const changed=evaluateVariables([{name:'rong',expr:'50'}]);
+  const result=applyFormulas(saved.steps,changed.values);
+  assert.deepEqual(result.errors,{});
+  assert.deepEqual([result.steps[0].width,result.steps[0].depth],[50,40]);
+  const cycle=evaluateVariables([{name:'rong',expr:'sau + 10'},{name:'sau',expr:'rong - 10'}]);
+  assert.match(cycle.errors.rong,/Vòng phụ thuộc/);
+  assert.match(cycle.errors.sau,/Vòng phụ thuộc/);
+  assert.equal(cycle.values.rong,undefined);
 });
