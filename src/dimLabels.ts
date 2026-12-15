@@ -25,18 +25,22 @@ export function polylineMidpoint(points: ArrayLike<number>): { at: V3; length: n
   return { at: p(0), length: total };
 }
 
-export function labelsFor(body: BodyLike, pick?: { edge: number; face: number; length?: number }): DimLabel[] {
+export function labelsFor(body: BodyLike, pick?: { edge: number; face: number; length?: number }, text: (mm: number) => string = fmtMm): DimLabel[] {
   const edge = pick && pick.edge >= 0 ? body.edges[pick.edge] : undefined;
   if (edge) {
     const mid = polylineMidpoint(edge.points);
-    return [{ at: mid.at, text: fmtMm(pick?.length && pick.length > 0 ? pick.length : mid.length) }];
+    return [{ at: mid.at, text: text(pick?.length && pick.length > 0 ? pick.length : mid.length) }];
   }
   if (pick && pick.face >= 0) return [];
-  const { min, max } = body.boundingBox, c = min.map((v, i) => (v + max[i]) / 2);
+  return boxLabels(body.boundingBox, text);
+}
+// Ba kích thước của một hộp bao, dùng cho một khối hoặc cả nhóm khối.
+export function boxLabels({ min, max }: { min: number[]; max: number[] }, text: (mm: number) => string = fmtMm): DimLabel[] {
+  const c = min.map((v, i) => (v + max[i]) / 2);
   return [
-    { at: [c[0], min[1], min[2]], text: 'X ' + fmtMm(max[0] - min[0]), axis: 0 },
-    { at: [max[0], c[1], min[2]], text: 'Y ' + fmtMm(max[1] - min[1]), axis: 1 },
-    { at: [max[0], min[1], c[2]], text: 'Z ' + fmtMm(max[2] - min[2]), axis: 2 },
+    { at: [c[0], min[1], min[2]], text: 'X ' + text(max[0] - min[0]), axis: 0 },
+    { at: [max[0], c[1], min[2]], text: 'Y ' + text(max[1] - min[1]), axis: 1 },
+    { at: [max[0], min[1], c[2]], text: 'Z ' + text(max[2] - min[2]), axis: 2 },
   ];
 }
 
@@ -46,4 +50,12 @@ export function avoidCircle(p: [number, number], center: [number, number], radiu
   if (d >= radius) return p;
   if (d < 1e-6) return [center[0], center[1] - radius];
   return [center[0] + dx / d * radius, center[1] + dy / d * radius];
+}
+
+// Đẩy nhãn xuống dưới các nhãn đã đặt để hai số đo gần nhau vẫn đọc được. Mỗi nhãn là tâm và bề rộng (px).
+export function placeApart(p: [number, number], width: number, placed: { p: [number, number]; width: number }[], height = 24): [number, number] {
+  let y = p[1];
+  for (const q of [...placed].sort((a, b) => a.p[1] - b.p[1]))
+    if (Math.abs(q.p[0] - p[0]) < (q.width + width) / 2 && Math.abs(q.p[1] - y) < height) y = q.p[1] + height;
+  return [p[0], y];
 }

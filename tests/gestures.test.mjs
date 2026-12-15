@@ -79,7 +79,7 @@ test('phím tắt bỏ qua khi đang gõ chữ; thiết lập tay thuận lưu v
   assert.deepEqual(await loadUiPrefs(store), defaultUiPrefs());
   await saveUiPrefs(store, { handed: 'left', penOnly: true });
   const back = await loadUiPrefs(store);
-  assert.deepEqual(back, { handed: 'left', penOnly: true, theme: 'light', dims: true });
+  assert.deepEqual(back, { handed: 'left', penOnly: true, theme: 'light', dims: true, unit: 'mm' });
   assert.deepEqual(sides(back), { tools: 'right', extra: 'left' });
   mem.set('my3d.uiPrefs', '{hỏng');
   assert.deepEqual(await loadUiPrefs(store), defaultUiPrefs());

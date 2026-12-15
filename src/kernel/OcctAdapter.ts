@@ -724,6 +724,27 @@ export class OcctAdapter implements BrepKernel {
       return {};
     });
   }
+  // Phần vật liệu tại mặt cắt: giao từng khối đặc với mặt phẳng, nên lòng rỗng không bị tô.
+  sectionCaps(bodyIds:string[],origin:Vec3,normal:Vec3):{bodyId:string;areaMm2:number;positions:Float32Array;indices:Uint32Array}[]{
+    return this.run('tô mặt cắt',scope=>{
+      const z=normalize(normal),out:{bodyId:string;areaMm2:number;positions:Float32Array;indices:Uint32Array}[]=[];
+      for(const id of bodyIds){
+        const {handle}=this.body(id),box=this.k.getBoundingBox(handle);
+        const corners=[box.xmin,box.xmax].flatMap(x=>[box.ymin,box.ymax].flatMap(y=>[box.zmin,box.zmax].map(v=>[x,y,v] as Vec3)));
+        const side=corners.map(p=>dot(add(p,mul(origin,-1)),z));
+        if(Math.min(...side)>=-1e-7||Math.max(...side)<=1e-7)continue;
+        const center=mul(add(corners[0],corners[7]),.5),at=add(center,mul(z,-dot(add(center,mul(origin,-1)),z)));
+        const x=normalize(cross(z,Math.abs(z[0])<.9?[1,0,0]:[0,1,0])),y=cross(z,x),r=Math.hypot(...add(corners[7],mul(corners[0],-1)))+1;
+        const q=([[-1,-1],[1,-1],[1,1],[-1,1]] as const).map(([u,v])=>add(at,add(mul(x,u*r),mul(y,v*r))));
+        const wire=scope.own(this.k.makeWire(q.map((p,i)=>scope.own(this.k.makeLineEdge(occt(p),occt(q[(i+1)%4]))))));
+        const cap=scope.own(this.k.common(scope.own(this.k.makeFace(wire)),handle));
+        if(!this.k.subShapeCount(cap,'face'))continue;
+        const mesh=this.k.meshShape(cap,{linearDeflection:this.limits.linearDeflectionMm,angularDeflection:this.limits.angularDeflectionRad});
+        out.push({bodyId:id,areaMm2:this.k.getSurfaceArea(cap),positions:mesh.positions,indices:mesh.indices});
+      }
+      return out;
+    });
+  }
   async projectView2D(bodyIds:string[],direction:Vec3,up:Vec3):Promise<ProjectedDrawing2D>{
     return this.run('chiếu bản vẽ 2D',scope=>{
       const z=normalize(direction),x=normalize(cross(normalize(up),z));

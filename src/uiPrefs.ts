@@ -1,8 +1,10 @@
 // Thiết lập giao diện lưu trên máy: bên đặt thanh công cụ (thuận tay trái), cách dùng bút,
 // chủ đề sáng tối và nhãn kích thước.
-export type UiPrefs = { handed: 'right' | 'left'; penOnly: boolean; theme: 'light' | 'dark'; dims: boolean };
+import { isLengthUnit, type LengthUnit } from './cad/units.ts';
+// unit: đơn vị hiển thị số đo; mô hình luôn lưu theo mm.
+export type UiPrefs = { handed: 'right' | 'left'; penOnly: boolean; theme: 'light' | 'dark'; dims: boolean; unit: LengthUnit };
 export const UI_PREFS_KEY = 'my3d.uiPrefs';
-export const defaultUiPrefs = (): UiPrefs => ({ handed: 'right', penOnly: false, theme: 'light', dims: true });
+export const defaultUiPrefs = (): UiPrefs => ({ handed: 'right', penOnly: false, theme: 'light', dims: true, unit: 'mm' });
 
 export function sanitizeUiPrefs(value: unknown): UiPrefs {
   const out = defaultUiPrefs();
@@ -12,6 +14,7 @@ export function sanitizeUiPrefs(value: unknown): UiPrefs {
   if (v.penOnly === true) out.penOnly = true;
   if (v.theme === 'dark') out.theme = 'dark';
   if (v.dims === false) out.dims = false;
+  if (isLengthUnit(v.unit)) out.unit = v.unit;
   return out;
 }
 
