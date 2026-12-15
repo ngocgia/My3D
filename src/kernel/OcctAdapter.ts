@@ -272,16 +272,27 @@ export class OcctAdapter implements BrepKernel {
   async extrude(plane: PlaneFrame, profiles: ClosedProfile2D[], params: Feature<'extrude'>): Promise<TopologyMesh[]> {
     return this.run('đùn biên dạng', scope => {
       finite(params.distanceMm, 'Khoảng đùn'); if (Math.abs(params.distanceMm) < 1e-7) fail('Khoảng đùn phải khác 0.');
-      if (params.draftAngleDeg !== 0) fail('Đùn có góc nghiêng chưa được hỗ trợ. Hãy dùng phép tạo độ dốc riêng.', 'UNSUPPORTED');
+      const taper = radians(params.draftAngleDeg);
+      if (Math.abs(taper) >= Math.PI / 2 - 0.01) fail('Góc nghiêng phải nằm trong khoảng −89° đến 89°.');
+      if (taper && (params.symmetric || params.secondDistanceMm)) fail('Góc nghiêng chỉ dùng khi đùn về một phía.');
       const normal = this.frame(plane).z; const second = params.secondDistanceMm ?? 0; if (!Number.isFinite(second) || second < 0) fail('Khoảng đùn thứ hai không hợp lệ.');
       const start = params.symmetric ? -params.distanceMm / 2 : -Math.sign(params.distanceMm) * second;
       const length = params.symmetric ? params.distanceMm : params.distanceMm + Math.sign(params.distanceMm) * second;
       const shapes = this.selectedProfiles(profiles, params.profileIds).map(profile => {
         let face = this.profileFace(profile, plane, scope); if (start) face = scope.own(this.k.translate(face, ...mul(normal, start)));
-        return scope.own(this.k.extrude(face, ...mul(normal, length)));
+        const prism = scope.own(this.k.extrude(face, ...mul(normal, length)));
+        return taper ? this.taperSides(prism, taper, mul(normal, Math.sign(length)), this.frame(plane).origin, scope) : prism;
       });
       return this.modelingResults(params, shapes, scope);
     });
+  }
+  // Nghiêng mọi mặt bên của khối đùn quanh mặt phác thảo: góc dương làm tiết diện nhỏ dần theo hướng đùn.
+  private taperSides(prism: ShapeHandle, angle: number, direction: Vec3, origin: Vec3, scope: Scope) {
+    const faces = this.k.getSubShapes(prism, 'face').map(handle => scope.own(handle));
+    const sides = faces.filter(handle => { const data = this.k.surfaceData(handle); return data.kind !== 'plane' || Math.abs(dot(normalize(tuple(data.normal)), direction)) < 0.5; });
+    const shape = scope.own(this.k.draft(prism, sides, angle, occt(direction), { origin: occt(origin), normal: occt(direction) }));
+    if (!this.k.isValid(shape) || !(this.k.getVolume(shape) > 1e-9)) fail('Góc nghiêng quá lớn so với biên dạng và chiều dài đùn.');
+    return shape;
   }
   async revolve(plane: PlaneFrame, profiles: ClosedProfile2D[], params: Feature<'revolve'>): Promise<TopologyMesh[]> {
     return this.run('quay biên dạng', scope => {
@@ -308,6 +319,57 @@ export class OcctAdapter implements BrepKernel {
   }
   async fillet(params: Feature<'fillet'>): Promise<TopologyMesh> {
     return this.run('bo cạnh', scope => { positive(params.radiusMm, 'Bán kính bo'); const selected = this.sameBody(params.edges, 'edge'); const result = scope.own(this.k.fillet(this.singleSolid(selected.body, scope), selected.handles, params.radiusMm)); return this.commit([{ id: selected.id, handle: result }], scope)[0]; });
+  }
+  // Bo một cạnh với bán kính đổi đều từ đầu tới cuối cạnh.
+  async filletVariable(params: { edge: TopoRef; startMm: number; endMm: number }): Promise<TopologyMesh> {
+    return this.run('bo cạnh bán kính thay đổi', scope => {
+      positive(params.startMm, 'Bán kính đầu'); positive(params.endMm, 'Bán kính cuối');
+      const selected = this.sameBody([params.edge], 'edge');
+      const result = scope.own(this.k.filletVariable(this.singleSolid(selected.body, scope), selected.handles[0], params.startMm, params.endMm));
+      return this.commit([{ id: selected.id, handle: result }], scope)[0];
+    });
+  }
+  // Chuỗi cạnh nối tiếp tuyến với cạnh đã chọn; dừng tại góc gãy. Trả chỉ số cạnh, cạnh đã chọn đứng đầu.
+  tangentChain(bodyId: string, edgeIndex: number): number[] {
+    return this.run('tìm chuỗi cạnh tiếp tuyến', () => {
+      const edges = [...this.body(bodyId).entities.values()].filter(e => e.kind === 'edge').sort((a, b) => a.index - b.index);
+      if (!edges[edgeIndex]) fail('Không còn cạnh đã chọn.');
+      // Mỗi đầu cạnh: vị trí và hướng đi vào trong cạnh.
+      const ends = edges.map(({ handle }) => {
+        const { first, last } = this.k.curveData(handle);
+        return [[first, 1], [last, -1]].map(([t, sign]) => ({ at: tuple(this.k.curvePointAtParam(handle, t)), into: mul(tuple(this.k.curveTangent(handle, t)), sign) }));
+      });
+      const chain = [edgeIndex], limit = Math.cos(radians(0.5));
+      for (const current of chain) for (const a of ends[current]) ends.forEach((other, index) => {
+        if (chain.includes(index)) return;
+        if (other.some(b => Math.hypot(...add(a.at, mul(b.at, -1))) < 1e-5 && dot(a.into, b.into) <= -limit * Math.hypot(...a.into) * Math.hypot(...b.into))) chain.push(index);
+      });
+      return chain;
+    });
+  }
+  // Xóa các mặt của một chi tiết hoàn chỉnh (lỗ, gờ, bo, vát) rồi kéo dài mặt xung quanh để vá kín.
+  async removeFaces(params: { faces: TopoRef[] }): Promise<TopologyMesh> {
+    return this.run('xóa mặt', scope => {
+      const selected = this.sameBody(params.faces, 'face'), source = this.singleSolid(selected.body, scope);
+      const before = this.k.subShapeCount(source, 'face');
+      const healed = scope.own(this.k.defeature(source, selected.handles, 0));
+      const solids = this.k.getSubShapes(healed, 'solid').map(handle => scope.own(handle));
+      if (solids.length !== 1 || this.k.subShapeCount(solids[0], 'face') >= before) fail('Không vá kín được sau khi xóa mặt. Hãy chọn đủ các mặt của một lỗ, gờ, cạnh bo hoặc cạnh vát.');
+      return this.commit([{ id: selected.id, handle: solids[0] }], scope)[0];
+    });
+  }
+  // Lỗ tròn khoan từ một điểm trên mặt, đi ngược pháp tuyến vào trong khối.
+  async hole(params: { bodyId: string; origin: Vec3; normal: Vec3; diameterMm: number; depthMm: number }): Promise<TopologyMesh> {
+    return this.run('tạo lỗ', scope => {
+      positive(params.diameterMm, 'Đường kính lỗ'); positive(params.depthMm, 'Chiều sâu lỗ');
+      const normal = normalize(params.normal), source = this.body(params.bodyId).handle;
+      const wire = scope.own(this.k.makeWire([scope.own(this.k.makeCircleEdge(occt(vector(params.origin)), occt(normal), params.diameterMm / 2))]));
+      const tool = scope.own(this.k.extrude(scope.own(this.k.makeFace(wire)), ...mul(normal, -params.depthMm)));
+      const shape = scope.own(this.k.cut(source, tool));
+      if (!this.k.subShapeCount(shape, 'solid')) fail('Lỗ lớn hơn cả vật thể.');
+      if (Math.abs(this.k.getVolume(source)) - Math.abs(this.k.getVolume(shape)) < 1e-9) fail('Vị trí lỗ nằm ngoài vật thể.');
+      return this.commit([{ id: params.bodyId, handle: shape }], scope)[0];
+    });
   }
   async chamfer(params: Feature<'chamfer'>): Promise<TopologyMesh> {
     return this.run('vát cạnh', scope => { positive(params.distanceMm, 'Khoảng vát'); if (params.secondDistanceMm !== undefined) positive(params.secondDistanceMm, 'Khoảng vát thứ hai'); const selected = this.sameBody(params.edges, 'edge');

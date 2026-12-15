@@ -12,6 +12,7 @@ import { projectPoints, sanitizePlane, XY } from './sketchPlane';
 import { createGizmo, createPushArrow } from './gizmo';
 import { avoidCircle, labelsFor, type DimLabel } from './dimLabels';
 import { matrixOf, type Xform } from './transformMath';
+import { targetSignature } from './topoRef';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
@@ -158,6 +159,20 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
       el.textContent=label.text;el.style.left=p[0]+'px';el.style.top=p[1]+'px';el.style.display='block';
     });
   }
+  let picked:{bodyId:string;kind:'edge'|'face';indices:number[]}|null=null;
+  // Tô sáng mọi cạnh hoặc mặt trong bộ chọn nhiều.
+  function showPicked(){
+    const b=picked&&bodies.find(v=>v.bodyId===picked!.bodyId),m=b&&meshes.get(b.bodyId);
+    if(!picked||!b||!m)return;
+    for(const i of picked.indices){
+      const edge=picked.kind==='edge'?b.edges[i]:undefined,f=picked.kind==='face'?b.faces[i]:undefined;
+      if(edge){const line=new Line2(new LineGeometry().setPositions(edge.points),new LineMaterial({color:'#ff5a1f',linewidth:5,depthTest:false}));line.renderOrder=2;m.add(line)}
+      if(f){
+        const g=new THREE.BufferGeometry();g.setAttribute('position',m.geometry.attributes.position);g.setIndex(m.geometry.index);g.setDrawRange(3*f.startTriangle,3*f.triangleCount);
+        m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#ff9a5c',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2})));
+      }
+    }
+  }
   function highlight(id:string,pick?:PickInfo){
     const sel=bodies.find(v=>v.bodyId===id);
     dimSel=sel&&!many.length?{bodyId:id,labels:labelsFor(sel,pick)}:null;
@@ -186,6 +201,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         line.renderOrder=2;m.add(line);
       }
     }
+    showPicked();
     // Bản xem trước kéo mặt bị gỡ cùng các lớp tô sáng, nên dựng lại sau khi tô sáng.
     if(pushState)showPush();else draw();
   }
@@ -197,7 +213,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     const result=resolvePick(b,hit.faceIndex??-1,[point.x,point.y,point.z],filter);
     if(!result){send({type:'cadPick',id:null});return}
     const face=b.faces[result.face],edge=b.edges[result.edge],at=point.toArray();
-    const pick:PickInfo=result;
+    const pick:PickInfo=result;pick.at=at;
     if(face?.surfaceType==='cylinder'&&face.axis&&face.radiusMm)pick.cylinder={axis:face.axis,radius:face.radiusMm,at};
     if(edge){
       try{pick.edgePlane=edgePlane(edge,at);pick.approximate=edge.curveType!=='line'&&!edge.circle}
@@ -271,7 +287,13 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
       if(msg.type==='cadGuides')showGuides(msg.items,msg.focus);
       if(msg.type==='cadLabels'){dimOn=!!msg.enabled;draw()}
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
+      // Chuỗi cạnh tiếp tuyến với cạnh đang chọn, kèm dấu nhận dạng từng cạnh.
+      if(msg.type==='cadChain'){
+        const b=bodies.find(v=>v.bodyId===msg.bodyId);
+        if(b){const list=await bridge.call<number[]>('tangentChain',[b.bodyId,msg.edge]);send({type:'cadChain',bodyId:b.bodyId,items:list.map(index=>({index,ref:targetSignature(b,'edge',index)}))})}
+      }
       if(msg.type==='cadSelect'){
+        picked=msg.set??null;
         many=Array.isArray(msg.ids)?msg.ids:[];
         for(const [id,mesh] of meshes)mesh.visible=!msg.hidden?.includes(id);
         highlight(msg.id,msg.pick);

@@ -132,11 +132,13 @@ export function paramsOf(step: Step): Param[] {
     case 'sweep': return [...outlineParams(step.outline,'outline',''),...step.path.flatMap((_,i)=>
       ['X','Z'].map((axis,j)=>p('path.'+i+'.'+j,'Điểm dẫn '+(i+1)+' · '+axis+' (mm)')))];
     case 'mirror': case 'splitBody': return xyz('plane.origin','Gốc mặt phẳng',step);
-    case 'extrude': return [...(step.through || step.until ? [] : [p('value', 'Khoảng đùn (mm)')]), ...(step.second !== undefined && !step.through && !step.until ? [p('second', 'Khoảng đùn phía ngược (mm)', { min: 0 })] : []), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...profileParams(step)];
+    case 'extrude': return [...(step.through || step.until ? [] : [p('value', 'Khoảng đùn (mm)')]), ...(step.second !== undefined && !step.through && !step.until ? [p('second', 'Khoảng đùn phía ngược (mm)', { min: 0 })] : []), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : []), ...(step.taper !== undefined ? [p('taper', 'Góc nghiêng mặt bên (°)', { min: -89, max: 89 })] : []), ...profileParams(step)];
     case 'revolve': return [p('value', 'Góc quay (°)', { min: -360, max: 360 }), ...profileParams(step)];
-    case 'fillet': return [p('value', 'Bán kính bo (mm)', { min: 0 })];
+    case 'fillet': return step.value2 === undefined ? [p('value', 'Bán kính bo (mm)', { min: 0 })] : [p('value', 'Bán kính đầu cạnh (mm)', { min: 0 }), p('value2', 'Bán kính cuối cạnh (mm)', { min: 0 })];
     case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 }), ...(step.value2 !== undefined ? [p('value2', 'Khoảng vát thứ hai (mm)', { min: 0 })] : [])];
     case 'shell': return [p('value', 'Độ dày vỏ (mm)', { min: 0 })];
+    case 'draft': return [p('value', 'Góc dốc (°)', { min: -89, max: 89 })];
+    case 'hole': return [p('diameter', 'Đường kính lỗ (mm)', { min: 0 }), ...(step.through ? [] : [p('value', 'Chiều sâu lỗ (mm)', { min: 0 })]), p('at.0', 'Vị trí lỗ X trên mặt (mm)'), p('at.1', 'Vị trí lỗ Y trên mặt (mm)')];
     case 'offsetFace': return [p('value', 'Khoảng dịch mặt (mm)')];
     case 'transform': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), ...xyz('pivotMm', 'Tâm', step), p('scaleFactor', 'Tỷ lệ', { min: 0 })];
     case 'transformAxes': return [...xyz('translationMm', 'Dịch', step), ...xyz('rotationDeg', 'Xoay', step), ...xyz('pivotMm', 'Tâm', step), ...['X', 'Y', 'Z'].map((a, i) => p(`scaleAxes.${i}`, `Tỷ lệ ${a}`, { min: 0 })), ...(step.axisRotation ? [p('axisRotation.deg', 'Góc quanh trục (°)', { min: -360, max: 360 })] : [])];

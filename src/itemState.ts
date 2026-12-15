@@ -121,7 +121,7 @@ export function filterBodies<T extends { bodyId: string; name: string }>(bodies:
 // Các khối mà bước sẽ sửa, dịch hoặc xóa. Sao chép theo dãy hay tạo bản sao không đổi khối nguồn.
 export function modifiedBodies(step: Step): string[] {
   switch (step.type) {
-    case 'delete': case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'splitBody': return [step.bodyId];
+    case 'delete': case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': case 'splitBody': return [step.bodyId];
     case 'boolean': return step.keepOriginals ? [] : [step.targetBodyId, ...step.toolBodyIds];
     case 'transform': case 'transformAxes': return step.copy ? [] : step.bodyIds;
     case 'mirror': return step.mergeResult ? step.bodyIds : [];

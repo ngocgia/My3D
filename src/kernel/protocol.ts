@@ -4,7 +4,7 @@ export const KERNEL_METHODS = [
   'booleanOp', 'offsetFace', 'draft', 'splitBody', 'measureExact', 'projectView2D',
   'exportFormat', 'importFormat', 'disposeBody', 'disposeAll', 'getStats',
   'exportBrepBody', 'restoreBrepBody', 'getBodyMesh', 'transform', 'mirror',
-  'patternLinear', 'patternCircular', 'replay',
+  'patternLinear', 'patternCircular', 'replay', 'tangentChain',
 ] as const;
 export type KernelMethod = typeof KERNEL_METHODS[number];
 export type KernelRequest =

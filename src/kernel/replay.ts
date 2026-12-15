@@ -3,11 +3,13 @@ import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter } from './OcctAdapter.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
-import {axes as planeAxes} from '../sketchPlane.ts';
+import {axes as planeAxes,toWorld} from '../sketchPlane.ts';
 import {affine12,matrixOf} from '../transformMath.ts';
 import {activeSteps} from '../historyOps.ts';
 import {refProblem,type TopoSig} from '../topoRef.ts';
 import {KernelError} from './OcctAdapter.ts';
+// Cạnh hoặc mặt đã chọn trên một vật thể, kèm dấu nhận dạng.
+type Picked = {index:number;ref?:TopoSig};
 // Lỗi gắn với một bước lịch sử; lost: chỉ số cạnh hoặc mặt không còn trỏ đúng đối tượng.
 export class StepError extends KernelError { readonly stepId:string; readonly lost:boolean; readonly slot:number; constructor(message:string,stepId:string,lost:boolean,slot=0){super(message,lost?'STALE_REFERENCE':'GEOMETRY_FAILED');this.stepId=stepId;this.lost=lost;this.slot=slot} }
 import {makeProfile,profileFromRegion,type Section,type Outline,type Shape2D,type Point,type RegionData} from '../profiles.ts';
@@ -18,10 +20,16 @@ type Options={mode?:'new'|'union'|'subtract'|'intersect';target?:string};
 export type StepFlags = {suppressed?:boolean; stop?:boolean; exprs?:Record<string,string>};
 export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'patternLinear'|'patternCircular'|'mirror'|'splitBody'}>
   // ref: dấu nhận dạng cạnh hoặc mặt lúc chọn, để phát hiện mất tham chiếu sau khi sửa bước phía trước.
-  // more: các cạnh hoặc mặt thêm trên cùng vật thể (bo, vát, khoét nhiều chỗ một bước); value2: khoảng vát thứ hai; outward: khoét vỏ ra ngoài.
+  // more: các cạnh hoặc mặt thêm trên cùng vật thể (bo, vát, khoét nhiều chỗ một bước); value2: khoảng vát thứ hai, hoặc bán kính ở cuối cạnh khi bo bán kính thay đổi; outward: khoét vỏ ra ngoài.
   | {id:string; name:string; type:'fillet'|'chamfer'|'shell'|'offsetFace'; bodyId:string; index:number; value:number; ref?:TopoSig; more?:{index:number;ref?:TopoSig}[]; value2?:number; outward?:boolean}
-  // second: khoảng đùn về phía ngược lại; through: xuyên hết vật thể đích; until: đùn tới một mặt phẳng song song.
-  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame; second?:number; through?:boolean; until?:{bodyId:string;index:number;ref?:TopoSig}}&Options)
+  // Tạo độ dốc: value là góc, neutral là mặt trung hòa giữ nguyên tiết diện. Góc dương thu nhỏ dần khi rời mặt trung hòa.
+  | {id:string; name:string; type:'draft'; bodyId:string; index:number; ref?:TopoSig; more?:Picked[]; value:number; neutral:Picked}
+  // Xóa các mặt của một lỗ, gờ, cạnh bo hoặc cạnh vát rồi vá kín.
+  | {id:string; name:string; type:'removeFace'; bodyId:string; index:number; ref?:TopoSig; more?:Picked[]}
+  // Lỗ tròn trên mặt phẳng: at là vị trí theo hệ trục của mặt, value là chiều sâu (bỏ qua khi through).
+  | {id:string; name:string; type:'hole'; bodyId:string; index:number; ref?:TopoSig; at:Point; diameter:number; value:number; through?:boolean}
+  // taper: góc nghiêng mặt bên (°), dương thì nhỏ dần; second: khoảng đùn về phía ngược lại; through: xuyên hết vật thể đích; until: đùn tới một mặt phẳng song song.
+  | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame; second?:number; through?:boolean; until?:{bodyId:string;index:number;ref?:TopoSig}; taper?:number}&Options)
   | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]}&Options)
   | {id:string; name:string; type:'import'; format:'step'|'brep'|'stl'; chunks:string[];outputBodyId?:string}
@@ -29,7 +37,7 @@ export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'
   // Biến đổi có tỷ lệ riêng từng trục: tỷ lệ quanh tâm, xoay X, Y, Z quanh tâm rồi dịch.
   | {id:string; name:string; type:'transformAxes'; bodyIds:string[]; translationMm:[number,number,number]; rotationDeg:[number,number,number]; pivotMm:[number,number,number]; scaleAxes:[number,number,number]; copy:boolean; axisRotation?:{origin:[number,number,number];direction:[number,number,number];deg:number}}) & StepFlags;
 export type Summary = Pick<TopologyMesh,'bodyId'|'volumeMm3'|'surfaceAreaMm2'|'boundingBox'> & {name:string};
-export type PickInfo = import('../topoRef.ts').PickRefs & {cylinder?:{axis:import('../construct.ts').Axis;radius:number;at:[number,number,number]}; edgePlane?:PlaneFrame; approximate?:boolean; bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
+export type PickInfo = import('../topoRef.ts').PickRefs & {cylinder?:{axis:import('../construct.ts').Axis;radius:number;at:[number,number,number]}; at?:[number,number,number]; edgePlane?:PlaneFrame; approximate?:boolean; bodyId:string; edge:number; face:number; vertex?:number; length:number; area:number; plane?:PlaneFrame; point?:[number,number,number]; axis?:[[number,number,number],[number,number,number]]};
 
 // Luôn bắt đầu từ mô hình rỗng để phép dịch và xoay không bị cộng dồn.
 export async function replay(kernel:OcctAdapter, steps:Step[], cache?:ReplayCache) {
@@ -112,25 +120,48 @@ export async function replay(kernel:OcctAdapter, steps:Step[], cache?:ReplayCach
           distance=2*reach+2;symmetric=true;second=0;
         }
         result=f.type==='extrude'
-          ?await kernel.extrude(extrudePlane,profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:distance,symmetric,draftAngleDeg:0,...(second>0?{secondDistanceMm:second}:{})})
+          ?await kernel.extrude(extrudePlane,profiles,{...common,profileIds:profiles.map(p=>p.id),type:'extrude',distanceMm:distance,symmetric,draftAngleDeg:f.taper??0,...(second>0?{secondDistanceMm:second}:{})})
           :await kernel.revolve(frame?{origin:frame.o,normal:frame.z,xAxis:frame.x}:{origin:[0,0,0],normal:[0,-1,0],xAxis:[1,0,0]},profiles,{...common,profileIds:profiles.map(p=>p.id),type:'revolve',axisOrigin:frame?frame.o:[0,0,0],axisDirection:frame?frame.y:[0,0,1],angleDeg:f.value});
         break;
       }
-      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': {
+      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': {
         const b=bodies.get(f.bodyId);
         if(!b)throw new StepError(`Bước "${f.name}": không còn vật thể cần sửa.`,f.id,false);
-        const kind=f.type==='fillet'||f.type==='chamfer'?'edge':'face',picks=[{index:f.index,ref:f.ref},...(f.more??[])];
+        const kind=f.type==='fillet'||f.type==='chamfer'?'edge':'face',picks:Picked[]=[{index:f.index,ref:f.ref},...(f.type!=='hole'?f.more??[]:[]),...(f.type==='draft'?[f.neutral]:[])];
         for(const [slot,p] of picks.entries()){
           const problem=refProblem(b,kind,p.index,p.ref);
           if(problem)throw new StepError(`Bước "${f.name}" mất tham chiếu ${kind==='edge'?'cạnh':'mặt'} thứ ${slot+1}: ${problem}. Hãy chọn lại.`,f.id,true,slot);
         }
         if(f.type==='offsetFace'&&picks.length>1)throw new StepError(`Bước "${f.name}": dịch mặt chỉ nhận một mặt mỗi bước.`,f.id,false);
+        const faceRefs=(list:Picked[]):TopoRef[]=>list.map(p=>({bodyId:f.bodyId,kind:'face',entityId:b.faces[p.index].faceId}));
+        if(f.type==='removeFace'){result=[await kernel.removeFaces({faces:faceRefs(picks)})];break}
+        if(f.type==='hole'){
+          const pf=b.faces[f.index].planeFrame;
+          if(!pf)throw new StepError(`Bước "${f.name}": chỉ đặt lỗ trên mặt phẳng.`,f.id,false);
+          const origin=toWorld(pf,f.at);
+          // Xuyên hết: sâu hơn góc xa nhất của hộp bao, tính lại mỗi lần dựng.
+          const far=Math.hypot(...origin.map((v,i)=>Math.max(Math.abs(v-b.boundingBox.min[i]),Math.abs(v-b.boundingBox.max[i]))));
+          result=[await kernel.hole({bodyId:f.bodyId,origin,normal:pf.normal,diameterMm:f.diameter,depthMm:f.through?far+1:f.value})];
+          break;
+        }
+        if(f.type==='draft'){
+          const neutral=b.faces[f.neutral.index].planeFrame,sides=picks.slice(0,-1);
+          if(!neutral)throw new StepError(`Bước "${f.name}": mặt trung hòa phải là mặt phẳng.`,f.id,false);
+          if(sides.some(p=>p.index===f.neutral.index))throw new StepError(`Bước "${f.name}": mặt trung hòa không được nằm trong các mặt cần nghiêng.`,f.id,false);
+          result=[await kernel.draft({id:f.id,name:f.name,suppressed:false,type:'draft',faces:faceRefs(sides),pullDirection:neutral.normal.map(v=>-v) as PlaneFrame['normal'],neutralOrigin:neutral.origin,angleDeg:f.value})];
+          break;
+        }
         const common={id:f.id,name:f.name,suppressed:false,bodyId:f.bodyId};
+        if(f.type==='fillet'&&f.value2!==undefined){
+          if(picks.length>1)throw new StepError(`Bước "${f.name}": bo bán kính thay đổi chỉ nhận một cạnh mỗi bước.`,f.id,false);
+          result=[await kernel.filletVariable({edge:{bodyId:f.bodyId,kind:'edge',entityId:b.edges[f.index].edgeId},startMm:f.value,endMm:f.value2})];
+          break;
+        }
         if(f.type==='fillet'||f.type==='chamfer'){
           const edges:TopoRef[]=picks.map(p=>({bodyId:f.bodyId,kind:'edge',entityId:b.edges[p.index].edgeId}));
           result=[f.type==='fillet'?await kernel.fillet({...common,type:'fillet',edges,radiusMm:f.value}):await kernel.chamfer({...common,type:'chamfer',edges,distanceMm:f.value,...(f.value2!==undefined?{secondDistanceMm:f.value2}:{})})];
         }else{
-          const faces:TopoRef[]=picks.map(p=>({bodyId:f.bodyId,kind:'face',entityId:b.faces[p.index].faceId}));
+          const faces=faceRefs(picks);
           result=[f.type==='shell'?await kernel.shell({...common,type:'shell',openFaces:faces,thicknessMm:f.value,outward:!!f.outward}):await kernel.offsetFace({...common,type:'offsetFace',faces,distanceMm:f.value})];
         }
         break;
