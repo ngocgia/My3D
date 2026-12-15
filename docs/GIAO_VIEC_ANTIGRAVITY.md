@@ -37,7 +37,7 @@ Mỗi thao tác viết theo cùng một mẫu: **Dùng khi nào**, **Các bướ
 
 ## Điều không được viết
 
-- Không viết là có tính năng chưa làm: đo lường nâng cao, mặt cắt, bản vẽ kỹ thuật (G6), vật liệu và AR (G7). Kiểm tra lại trong ứng dụng, vì Claude đang làm các nhóm này.
+- Không viết là có tính năng chưa làm: bản vẽ kỹ thuật nâng cao (G6), vật liệu và AR (G7). Đo lường và tô mặt cắt đã có từ nhánh `claude/do-luong`, xem mục cuối. Kiểm tra lại trong ứng dụng, vì Claude đang làm các nhóm này.
 - Các tệp trong `src/ui/` chỉ được mô tả khi đã gắn vào ứng dụng. Mở `src/CadEditor.tsx` để kiểm tra.
 - Không gọi hình lưới tam giác là hình CAD chính xác (theo `AGENTS.md`).
 - Không chép lời, ảnh hoặc tên gọi từ tài liệu của phần mềm thương mại khác.
@@ -68,3 +68,9 @@ Lúc 21:54 ngày 15/12/2026 đã có bản nháp `docs/HUONG_DAN_SU_DUNG.md` g�
   3. Chạm nhãn số đo màu xanh của nét đang chọn để nhập kích thước.
   4. Chạm hai lần để chọn cả khối cơ bản, kéo mũi tên xanh để đổi kích thước, hoặc chạm mũi tên để nhập số.
   5. Biến đổi → "Căn hai mặt hoặc hai trục trụ".
+- Bổ sung phần đo lường của nhánh `claude/do-luong`, ghi rõ là chưa thử trên máy tính bảng:
+  1. Đo lường: chạm đối tượng thứ nhất rồi thứ hai để xem khoảng cách, góc, tâm đến tâm; chạm một đường tròn để xem bán kính và đường kính.
+  2. "Ghim" giữ số đo trong không gian và lưu cùng dự án; "Bỏ ghim" để xóa.
+  3. "Đo nhiều khối" và "Đo nhóm" cho từng khối, tổng thể tích và hộp bao chung.
+  4. Đơn vị hiển thị mm, cm, m, in, ft. Ô nhập kích thước vẫn theo mm.
+  5. Góc nhìn → Mặt cắt xem trước: phần tô cam là vật liệu bị cắt, có kèm diện tích.
