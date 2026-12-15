@@ -8,16 +8,16 @@ export type Palette = {
   scene: string; gridMajor: string; gridMinor: string;
 };
 export const LIGHT: Palette = {
-  name: 'light', canvas: '#f3f5f7', surface: '#ffffff', border: '#dce2ea', divider: '#e6eaf0',
-  ink: '#26384e', inkStrong: '#1d2c40', inkMuted: '#586b7e', icon: '#253447', iconOff: '#6d7d8d',
-  chosen: '#e3f0ff', pressed: '#cce5ff', button: '#edf2f8', input: '#eef3f8', inputInk: '#172b40', placeholder: '#6f7f8f', danger: '#c23a3a', accent: '#086dda', onAccent: '#ffffff',
-  scene: '#f3f5f7', gridMajor: '#c1cad4', gridMinor: '#d6dde4',
+  name: 'light', canvas: '#f8f8f8', surface: '#ffffff', border: '#dce2ea', divider: '#e6eaf0',
+  ink: '#28292d', inkStrong: '#17181b', inkMuted: '#586b7e', icon: '#37383c', iconOff: '#6d7d8d',
+  chosen: '#e3f0ff', pressed: '#cce5ff', button: '#f0f1f3', input: '#eceef1', inputInk: '#172b40', placeholder: '#6f7f8f', danger: '#c23a3a', accent: '#315fec', onAccent: '#ffffff',
+  scene: '#f8f8f8', gridMajor: '#c9cacf', gridMinor: '#e1e2e4',
 };
 export const DARK: Palette = {
-  name: 'dark', canvas: '#161c24', surface: '#222b36', border: '#34404e', divider: '#323d4a',
+  name: 'dark', canvas: '#1d1d1e', surface: '#303032', border: '#424246', divider: '#454548',
   ink: '#dbe3ec', inkStrong: '#f2f6fa', inkMuted: '#a7b4c2', icon: '#e3eaf2', iconOff: '#8794a3',
-  chosen: '#1d3a5c', pressed: '#24476f', button: '#2e3946', input: '#2b3541', inputInk: '#f2f6fa', placeholder: '#93a0ae', danger: '#ff8a80', accent: '#086dda', onAccent: '#ffffff',
-  scene: '#161c24', gridMajor: '#3d4a59', gridMinor: '#28323e',
+  chosen: '#1d3a5c', pressed: '#24476f', button: '#404043', input: '#242425', inputInk: '#f2f6fa', placeholder: '#93a0ae', danger: '#ff8a80', accent: '#315fec', onAccent: '#ffffff',
+  scene: '#1d1d1e', gridMajor: '#414143', gridMinor: '#272729',
 };
 export const paletteOf = (theme: 'light' | 'dark') => theme === 'dark' ? DARK : LIGHT;
 

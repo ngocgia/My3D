@@ -5,7 +5,10 @@ import {type Point} from './profiles';
 import {anchorOf, elementAt, linePoints, pointOf, CONSTRAINT_SYMBOLS, type SketchElement} from './sketchConstraints';
 import {isClosedKind, isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
+import type {Palette} from './theme';
+
 type Props = {
+  palette: Palette;
   focusId?: string | null;
   points: Point[]; add: (point: Point) => void; kind: StrokeKind; params?: StrokeParams; path: boolean;
   draft: SketchDraft; selected: string | null; onSelect: (id: string | null) => void;
@@ -34,7 +37,8 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
+export function SketchPad({palette, focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
+  const blue = palette.name === 'dark' ? '#82baff' : '#145bcc';
   const closedKind = isClosedKind(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
@@ -67,7 +71,7 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
     return [point.x, point.y];
   }
   const shown = draft.strokes.map(s => drag && s.id === drag.id ? {...s, points: s.points.map((p, i) => i === drag.index ? drag.at : p)} : s);
-  return <View style={{position: 'absolute', inset: 0, top: 64, backgroundColor: '#f4f6f9'}}>
+  return <View style={{position: 'absolute', inset: 0, top: 64, backgroundColor: palette.canvas}}>
     <View style={{flex: 1, overflow: 'hidden'}} accessibilityLabel="Lưới phác thảo"
       onLayout={({nativeEvent: {layout}}) => resize({width: layout.width, height: layout.height})}
       onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true}
@@ -104,14 +108,14 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
       }}
       onResponderTerminate={() => { setDrag(null); setInk([]); start.current = null; }}>
       <View pointerEvents="none" style={{position: 'absolute', inset: 0}}>
-      {Array.from({length: 2 * nx + 1}, (_, i) => <View key={'v' + i} style={{position: 'absolute', height, width: 1, left: ox + pitch * (i + gx), backgroundColor: i + gx === 0 ? '#49b497' : '#d4dce6'}} />)}
-      {Array.from({length: 2 * ny + 1}, (_, i) => <View key={'h' + i} style={{position: 'absolute', width, height: 1, top: oy + pitch * (i + gy), backgroundColor: i + gy === 0 ? '#cc7272' : '#d4dce6'}} />)}
+      {Array.from({length: 2 * nx + 1}, (_, i) => <View key={'v' + i} style={{position: 'absolute', height, width: 1, left: ox + pitch * (i + gx), backgroundColor: i + gx === 0 ? '#49b497' : palette.gridMajor}} />)}
+      {Array.from({length: 2 * ny + 1}, (_, i) => <View key={'h' + i} style={{position: 'absolute', width, height: 1, top: oy + pitch * (i + gy), backgroundColor: i + gy === 0 ? '#cc7272' : palette.gridMajor}} />)}
       {shown.map(s => {
         const pts = strokeVertices(s), closed = isClosed(s), active = s.id === selected;
-        const color = active ? '#0b6fe0' : s.construction ? '#9aa9b8' : '#33475c';
+        const color = active ? blue : s.construction ? palette.iconOff : palette.ink;
         return <React.Fragment key={s.id}>
           {pts.map((p, i) => (i < pts.length - 1 || (closed && pts.length > 2)) && <Segment key={i} a={p} b={pts[(i + 1) % pts.length]} ox={ox} oy={oy} unit={unit} color={color} width={active ? 3 : s.construction ? 1.5 : 2} />)}
-          {active && s.points.map(([x, y], i) => <View key={'p' + i} style={{position: 'absolute', left: ox + x * unit - 9, top: oy - y * unit - 9, width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: '#0b6fe0', backgroundColor: '#fff'}} />)}
+          {active && s.points.map(([x, y], i) => <View key={'p' + i} style={{position: 'absolute', left: ox + x * unit - 9, top: oy - y * unit - 9, width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: blue, backgroundColor: '#fff'}} />)}
         </React.Fragment>;
       })}
       {ink.map((p, i) => i > 0 && <Segment key={'i' + i} a={ink[i - 1]} b={p} ox={ox} oy={oy} unit={unit} color="#7b3fe4" />)}
@@ -126,14 +130,14 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
       {vertices.map(([x, y], i) => {
         const [u, v] = vertices[(i + 1) % vertices.length];
         return (i < vertices.length - 1 || (!path && closedKind && vertices.length > 2)) &&
-          <Segment key={i} a={[x, y]} b={[u, v]} ox={ox} oy={oy} unit={unit} color={i === vertices.length - 1 && kind === 'polygon' ? '#ffbc69' : '#0d72da'} />;
+          <Segment key={i} a={[x, y]} b={[u, v]} ox={ox} oy={oy} unit={unit} color={i === vertices.length - 1 && kind === 'polygon' ? '#ffbc69' : blue} />;
       })}
-      {points.map(([x, y], i) => <View key={i} style={{position: 'absolute', left: ox + x * unit - 5, top: oy - y * unit - 5, width: 10, height: 10, borderRadius: 5, backgroundColor: '#0763bf'}} />)}
+      {points.map(([x, y], i) => <View key={i} style={{position: 'absolute', left: ox + x * unit - 5, top: oy - y * unit - 5, width: 10, height: 10, borderRadius: 5, backgroundColor: blue}} />)}
       </View>
     </View>
     <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10}}>
-      <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : onFreehand ? 'Vẽ tay một nét • Nhấc tay để xem gợi ý nhận dạng' : tapTool ? tapTool.hint : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
-      {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => {setFit(false);setStep(n)}} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? '#006bd4' : '#52677b'}}>{n} mm</Text></Pressable>)}
+      <Text style={{flex: 1, color: palette.ink}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : onFreehand ? 'Vẽ tay một nét • Nhấc tay để xem gợi ý nhận dạng' : tapTool ? tapTool.hint : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
+      {[1, 5, 10, 25].map(n => <Pressable key={n} onPress={() => {setFit(false);setStep(n)}} style={{paddingVertical: 14, paddingHorizontal: 6}}><Text style={{color: n === step ? blue : palette.inkMuted}}>{n} mm</Text></Pressable>)}
     </View>
   </View>;
 }
