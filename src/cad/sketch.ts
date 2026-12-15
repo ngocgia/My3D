@@ -37,7 +37,8 @@ export type SketchConstraint =
   | { id: string; type: 'symmetric'; pointA: string; pointB: string; axisLineId: string }
   | { id: string; type: 'distance'; pointA: string; pointB: string; valueMm: number }
   | { id: string; type: 'angle'; lineA: string; lineB: string; valueDeg: number }
-  | { id: string; type: 'radius'; circleId: string; valueMm: number };
+  | { id: string; type: 'radius'; circleId: string; valueMm: number }
+  | { id: string; type: 'pointOnCircle'; pointId: string; circleId: string };
 
 export interface SketchDocument {
   id: string;
@@ -342,6 +343,13 @@ export function solveSketchConstraints(
         case 'radius': {
           const ent = entityMap.get(c.circleId);
           if (ent?.type === 'circle') r.push(ent.radius - c.valueMm);
+          break;
+        }
+        case 'pointOnCircle': {
+          const ent = entityMap.get(c.circleId);
+          const p = pointMap.get(c.pointId);
+          const center = getCenter(c.circleId);
+          if (ent?.type === 'circle' && p && center) r.push(Math.hypot(p.x - center.x, p.y - center.y) - ent.radius);
           break;
         }
         case 'midpoint': {
