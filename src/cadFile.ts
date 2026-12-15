@@ -111,11 +111,17 @@ function bodyIds(v: unknown): string[] {
 }
 
 // Dấu nhận dạng cạnh hoặc mặt: chỉ nhận vectơ đơn vị hợp lệ, sai thì bỏ (không chặn mở tệp).
-function topoSig(v: unknown): { dir?: [number, number, number]; normal?: [number, number, number] } | undefined {
-  if (!isObject(v)) return undefined;
-  const r = v as Record<string, unknown>, u = (x: unknown) => Array.isArray(x) && x.length === 3 && x.every(n => typeof n === 'number' && Number.isFinite(n)) && Math.abs(Math.hypot(...(x as number[])) - 1) < 1e-6 ? x as [number, number, number] : undefined;
-  const dir = u(r.dir), normal = u(r.normal);
-  return dir || normal ? { ...(dir ? { dir } : {}), ...(normal ? { normal } : {}) } : undefined;
+import { readSignature as topoSig } from './topoRef.ts';
+
+// Cạnh hoặc mặt đã chọn: chỉ số và dấu nhận dạng.
+function picked(v: unknown) {
+  const r = isObject(v) ? v as Record<string, unknown> : fail('Cạnh hoặc mặt đã chọn không hợp lệ.'), ref = topoSig(r.ref);
+  return { index: int(r.index, 'Chỉ số mặt hoặc cạnh', 0, 1000000), ...(ref ? { ref } : {}) };
+}
+function morePicks(v: unknown) {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length > 63) fail('Danh sách cạnh hoặc mặt thêm không hợp lệ.');
+  return (v as unknown[]).length ? (v as unknown[]).map(picked) : undefined;
 }
 
 // Chuẩn hóa một bước: chỉ giữ các trường bộ dựng hình sử dụng, loại bỏ trường lạ.
@@ -125,7 +131,7 @@ export function sanitizeStep(raw: unknown): Step {
   if (s.suppressed === true) step.suppressed = true;
   if (s.stop === true) step.stop = true;
   if (isObject(s.exprs)) {
-    const entries = Object.entries(s.exprs as Record<string, unknown>).filter(([k, v]) => /^[A-Za-z]+(\.[A-Za-z0-9]+)*$/.test(k) && k.length <= 40 && typeof v === 'string' && v.trim() && v.length <= 200).slice(0, 32);
+    const entries = Object.entries(s.exprs as Record<string, unknown>).filter(([k, v]) => /^[A-Za-z]+(\.[A-Za-z0-9]+)*$/.test(k) && k.length <= 40 && typeof v === 'string' && v.trim() && v.length <= 200).slice(0, 160);
     if (entries.length) step.exprs = Object.fromEntries(entries) as Record<string, string>;
   }
   return step;
@@ -180,15 +186,25 @@ function sanitizeStepBody(raw: unknown): Step {
       const step: Extract<Step, { type: 'fillet' | 'chamfer' | 'shell' | 'offsetFace' }> = { ...head, type: s.type as 'fillet', bodyId: id(s.bodyId, 'Vật thể'), index: int(s.index, 'Chỉ số mặt hoặc cạnh', 0, 1000000), value: num(s.value, 'Giá trị') };
       const ref = topoSig(s.ref);
       if (ref) step.ref = ref;
-      if (s.more !== undefined) {
-        if (!Array.isArray(s.more) || s.more.length > 63) fail('Danh sách cạnh hoặc mặt thêm không hợp lệ.');
-        step.more = (s.more as unknown[]).map(m => { const r = isObject(m) ? m as Record<string, unknown> : fail('Cạnh hoặc mặt thêm không hợp lệ.'); const sig = topoSig(r.ref); return { index: int(r.index, 'Chỉ số mặt hoặc cạnh', 0, 1000000), ...(sig ? { ref: sig } : {}) }; });
-        if (!step.more.length) delete step.more;
-      }
-      if (s.value2 !== undefined && s.type === 'chamfer') { const v = num(s.value2, 'Khoảng vát thứ hai'); if (v <= 0) fail('Khoảng vát thứ hai phải lớn hơn 0.'); step.value2 = v; }
+      const more = morePicks(s.more);
+      if (more) step.more = more;
+      if (s.value2 !== undefined && (s.type === 'chamfer' || s.type === 'fillet')) step.value2 = positive(s.value2, s.type === 'fillet' ? 'Bán kính cuối cạnh' : 'Khoảng vát thứ hai');
       if (s.outward === true && s.type === 'shell') step.outward = true;
       return step;
     }
+    case 'draft': {
+      const more = morePicks(s.more), value = num(s.value, 'Góc dốc', -89, 89);
+      if (!value) fail('Góc dốc phải khác 0.');
+      return { ...head, type: 'draft', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), ...(more ? { more } : {}), value, neutral: picked(s.neutral) };
+    }
+    case 'removeFace': {
+      const more = morePicks(s.more);
+      return { ...head, type: 'removeFace', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), ...(more ? { more } : {}) };
+    }
+    case 'hole':
+      if (!Array.isArray(s.at) || s.at.length !== 2) fail('Vị trí lỗ không hợp lệ.');
+      return { ...head, type: 'hole', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), at: [num((s.at as unknown[])[0], 'Vị trí lỗ'), num((s.at as unknown[])[1], 'Vị trí lỗ')],
+        diameter: positive(s.diameter, 'Đường kính lỗ'), value: positive(s.value, 'Chiều sâu lỗ'), ...(s.through === true ? { through: true } : {}) };
     case 'extrude': case 'revolve': {
       const step: Extract<Step, { type: 'extrude' | 'revolve' }> = { ...head, type: s.type, points: points(s.points, 'Biên dạng', 256), value: num(s.value, 'Giá trị'), ...options(s) };
       if (s.kind !== undefined) step.kind = shape(s.kind);
@@ -199,6 +215,7 @@ function sanitizeStepBody(raw: unknown): Step {
       if (s.type === 'extrude') {
         if (s.second !== undefined) { const v = num(s.second, 'Khoảng đùn phía ngược'); if (v < 0) fail('Khoảng đùn phía ngược không được âm.'); if (v > 0) step.second = v; }
         if (s.through === true) step.through = true;
+        if (s.taper !== undefined) { const v = num(s.taper, 'Góc nghiêng', -89, 89); if (v) step.taper = v; }
         if (s.until !== undefined) {
           if (!isObject(s.until)) fail('Mặt đích để đùn tới không hợp lệ.');
           const u = s.until as Record<string, unknown>, ref = topoSig(u.ref);
@@ -228,6 +245,10 @@ function sanitizeStepBody(raw: unknown): Step {
         try { decodeBase64(c as string); } catch { fail('Dữ liệu nhập bị hỏng.'); }
         return c as string;
       });
+      if (s.outputBodyId !== undefined) {
+        if (s.format !== 'brep') fail('Khối hợp nhất phải có dữ liệu BREP.');
+        return { ...head, type: 'import', format: 'brep', chunks, outputBodyId: id(s.outputBodyId, 'Vật thể') };
+      }
       return { ...head, type: 'import', format: s.format as 'step', chunks };
     }
     case 'delete':
@@ -250,7 +271,12 @@ export function checkReferences(steps: Step[]): void {
     seen.add(s.id);
     switch (s.type) {
       case 'primitive': add(s.outputBodyId); break;
-      case 'import': prefixes.add(s.id + ':nhap:'); break;
+      case 'import':
+        if (s.outputBodyId) {
+          if (exists(s.outputBodyId)) fail('Trùng mã khối hợp nhất.');
+          add(s.outputBodyId);
+        } else prefixes.add(s.id + ':nhap:');
+        break;
       case 'boolean':
         need(s.targetBodyId, i); s.toolBodyIds.forEach(b => need(b, i));
         if (s.toolBodyIds.includes(s.targetBodyId)) fail('Bước ' + (i + 1) + ' dùng cùng một vật thể làm đích và công cụ.');
@@ -261,7 +287,7 @@ export function checkReferences(steps: Step[]): void {
       case 'mirror': s.bodyIds.forEach(b => need(b, i)); if (!s.mergeResult) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
       case 'patternLinear': case 'patternCircular': s.bodyIds.forEach(b => need(b, i)); prefixes.add(s.id + ':body:'); break;
       case 'splitBody': need(s.bodyId, i); drop(s.bodyId); add(s.id + ':body:0'); if (s.keepBoth) add(s.id + ':body:1'); break;
-      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': need(s.bodyId, i); break;
+      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': need(s.bodyId, i); break;
       case 'extrude': case 'revolve': case 'loft': case 'sweep':
         if (s.type === 'extrude' && s.until) need(s.until.bodyId, i);
         if ((s.mode ?? 'new') === 'new') prefixes.add(s.id + ':body:');
@@ -291,7 +317,7 @@ export function serializeCadDocument(doc: CadDocument, savedAt = new Date()): st
   const steps = doc.steps.map(sanitizeStep);
   checkReferences(steps);
   const body = { format: CAD_FILE_FORMAT, version: CAD_FILE_VERSION, app: 'My3D', name: text(doc.name, 'Tên dự án', 80), unit: 'mm',
-    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined, sketch: doc.sketch?.strokes.length ? sanitizeDraft(doc.sketch) : undefined };
+    savedAt: savedAt.toISOString(), stepCount: steps.length, steps, bodies: doc.bodies ? summarizeBodies(doc.bodies as Summary[]) : undefined, items: doc.items ? sanitizeItems(doc.items) : undefined, sketch: doc.sketch?.strokes.length || doc.sketch?.plane ? sanitizeDraft(doc.sketch) : undefined };
   const json = JSON.stringify(body);
   if (json.length > MAX_CAD_FILE_BYTES) fail('Tệp CAD vượt giới hạn 32 MB.');
   return json;

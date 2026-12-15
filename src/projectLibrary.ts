@@ -9,9 +9,11 @@ export interface KeyValueStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
   removeItem(key: string): Promise<void>;
+  multiSet?(entries: [string, string][]): Promise<void>;
   getAllKeys?(): Promise<readonly string[]>;
 }
-export type VersionEntry = { id: string; savedAt: number; stepCount: number; bytes: number; label?: string };
+export type VersionData = { steps: Step[]; items: ItemState; sketch: SketchDraft; legacy: boolean };
+export type VersionEntry = { full?: boolean; id: string; savedAt: number; stepCount: number; bytes: number; label?: string };
 // deletedAt có giá trị nghĩa là dự án nằm trong thùng rác, dữ liệu vẫn còn nguyên.
 export type ProjectEntry = { id: string; name: string; createdAt: number; updatedAt: number; stepCount: number; deletedAt?: number; versions?: VersionEntry[]; folderId?: string };
 export type FolderEntry = { id: string; name: string; createdAt: number };
@@ -164,26 +166,62 @@ export class ProjectLibrary {
     await this.storage.removeItem(thumbKey(entry.id));
     await this.storage.removeItem(itemsKey(entry.id));
     await this.storage.removeItem(sketchKey(entry.id));
-    for (const v of entry.versions ?? []) await this.storage.removeItem(versionKey(entry.id, v.id));
+    for (const v of entry.versions ?? []) await this.dropVersion(entry.id, v);
   }
-  // Chụp trạng thái bước hiện đang lưu thành một phiên bản; bỏ qua nếu trùng phiên bản mới nhất.
-  private async snapshotLocked(index: Index, id: string, label?: string): Promise<Index> {
-    const entry = this.live(index, id);
-    const raw = await this.storage.getItem(stepsKey(id));
-    if (raw === null) return index;
-    const versions = entry.versions ?? [];
-    const last = versions.at(-1);
-    if (last && (await this.storage.getItem(versionKey(id, last.id))) === raw) return index;
-    const version: VersionEntry = { id: 'v' + this.now().toString(36) + (++this.sequence).toString(36), savedAt: this.now(), stepCount: (() => { try { return (JSON.parse(raw) as unknown[]).length; } catch { return 0; } })(), bytes: raw.length * 2 };
-    if (label) version.label = label.slice(0, 80);
-    await this.storage.setItem(versionKey(id, version.id), raw);
-    const kept = [...versions, version];
-    while (kept.length > 1 && (kept.length > MAX_VERSIONS || kept.reduce((n, v) => n + v.bytes, 0) > MAX_VERSION_BYTES)) {
-      const old = kept.shift()!; await this.storage.removeItem(versionKey(id, old.id));
+  private async dropVersion(id: string, v: VersionEntry) {
+    const key = versionKey(id, v.id);
+    for (const suffix of v.full ? ['', '.items', '.sketch'] : ['']) await this.storage.removeItem(key + suffix);
+  }
+
+  // Android ghi cả nhóm khóa trong một giao dịch SQLite. Giữ mỗi phần dưới giới hạn một hàng.
+  private async writeBatch(index: Index, values: [string, string][]) {
+    const entries: [string,string][] = [...values, [LIBRARY_KEY, JSON.stringify(index)]];
+    if (this.storage.multiSet) await this.storage.multiSet(entries);
+    else {
+      const previous = await Promise.all(entries.map(([key]) => this.storage.getItem(key)));
+      let count = 0;
+      try {
+        for (const [key, value] of entries) { await this.storage.setItem(key, value); count++; }
+      } catch (error) {
+        while (count > 0) {
+          const [key] = entries[--count], old = previous[count];
+          if (old === null) await this.storage.removeItem(key);
+          else await this.storage.setItem(key, old);
+        }
+        throw error;
+      }
     }
-    const next = { ...index, projects: index.projects.map(p => p.id === id ? { ...p, versions: kept } : p) };
-    await this.writeIndex(next);
-    return next;
+    this.index = index;
+  }
+
+  // Chụp dữ liệu trước thay đổi. Chỉ dọn bản cũ sau khi dữ liệu và chỉ mục mới cùng ghi thành công.
+  private async snapshotLocked(index: Index, id: string, label: string | undefined,
+    changes: [string,string][] = [], count?: number, interval = 0) {
+    const entry = this.live(index, id);
+    const kept = [...(entry.versions ?? [])], last = kept.at(-1), time = this.now();
+    const values: [string,string][] = [], expired: VersionEntry[] = [];
+    if (!last || interval === 0 || time - last.savedAt >= interval) {
+      const steps = await this.storage.getItem(stepsKey(id));
+      if (steps === null) throw Error('Không tìm thấy dữ liệu dự án.');
+      const items = await this.storage.getItem(itemsKey(id)) ?? JSON.stringify(sanitizeItems(null));
+      const sketch = await this.storage.getItem(sketchKey(id)) ?? JSON.stringify(sanitizeDraft(null));
+      const prev = last && versionKey(id, last.id);
+      if (!prev || !last?.full || await this.storage.getItem(prev) !== steps
+          || await this.storage.getItem(prev + '.items') !== items || await this.storage.getItem(prev + '.sketch') !== sketch) {
+        let stepCount = 0;
+        try { stepCount = JSON.parse(steps)?.length ?? 0; } catch { /* Vẫn cho phép lưu lại dữ liệu lỗi trước khi mở bản trống. */ }
+        let vid: string;
+        do { vid = 'v' + time.toString(36) + (++this.sequence).toString(36); } while (kept.some(v => v.id === vid));
+        const key = versionKey(id, vid);
+        values.push([key, steps], [key + '.items', items], [key + '.sketch', sketch]);
+        kept.push({ id: vid, full: true, savedAt: time, stepCount, bytes: 2 * (steps.length + items.length + sketch.length), label: label?.slice(0, 80) });
+        while (kept.length > 1 && (kept.length > MAX_VERSIONS || kept.reduce((n, v) => n + v.bytes, 0) > MAX_VERSION_BYTES)) expired.push(kept.shift()!);
+      }
+    }
+    if (!values.length && !changes.length) return;
+    const next = { ...entry, versions: kept, stepCount: count ?? entry.stepCount, updatedAt: changes.length ? time : entry.updatedAt };
+    await this.writeBatch({ ...index, projects: index.projects.map(p => p.id === id ? next : p) }, [...values, ...changes]);
+    for (const v of expired) await this.dropVersion(id, v).catch(() => undefined);
   }
   snapshot(id: string, label?: string): Promise<void> {
     return this.run(async () => { await this.snapshotLocked(await this.load(), id, label); });
@@ -191,29 +229,53 @@ export class ProjectLibrary {
   listVersions(id: string): Promise<VersionEntry[]> {
     return this.run(async () => [...(this.live(await this.load(), id).versions ?? [])].reverse());
   }
-  loadVersion(id: string, version: string): Promise<Step[]> {
+  async loadVersion(id: string, version: string): Promise<Step[]> {
+    return (await this.readVersion(id, version)).steps;
+  }
+  readVersion(id: string, version: string): Promise<VersionData> {
     return this.run(async () => {
-      const entry = this.live(await this.load(), id);
-      if (!(entry.versions ?? []).some(v => v.id === version)) throw Error('Không tìm thấy phiên bản.');
-      const raw = await this.storage.getItem(versionKey(id, version));
-      if (raw === null) throw Error('Dữ liệu phiên bản đã mất.');
-      let data: unknown;
-      try { data = JSON.parse(raw); } catch { throw Error('Dữ liệu phiên bản bị hỏng.'); }
-      return checkSteps(data);
+      const v = this.live(await this.load(), id).versions?.find(x => x.id === version);
+      if (!v) throw Error('Không tìm thấy phiên bản.');
+      const key = versionKey(id, version);
+      const read = async (suffix: string) => {
+        const raw = await this.storage.getItem(key + suffix);
+        if (raw === null) throw Error('Phiên bản thiếu dữ liệu.');
+        try { return JSON.parse(raw); } catch { throw Error('Dữ liệu phiên bản bị hỏng.'); }
+      };
+      const steps = checkSteps(await read(''));
+      if (steps.length !== v.stepCount) throw Error('Số bước của phiên bản không khớp.');
+      if (!v.full) return { steps, items: sanitizeItems(null), sketch: sanitizeDraft(null), legacy: true };
+      const items = await read('.items'), sketch = await read('.sketch');
+      if (!items?.bodies || !Array.isArray(items.groups) || sketch?.version !== 1 || !Array.isArray(sketch.strokes))
+        throw Error('Thông tin vật thể hoặc phác thảo bị hỏng.');
+      return { steps, items: sanitizeItems(items), sketch: sanitizeDraft(sketch), legacy: false };
+    });
+  }
+
+  // Chỉ gọi sau khi nhân CAD đã dựng thử thành công.
+  restoreVersion(id: string, data: VersionData): Promise<void> {
+    return this.run(async () => {
+      const steps = JSON.stringify(checkSteps(data.steps));
+      const items = JSON.stringify(sanitizeItems(data.items)), sketch = JSON.stringify(sanitizeDraft(data.sketch));
+      if ([steps, items, sketch].some(x => x.length > MAX_LOCAL_CAD_CHARS)) throw Error('Phiên bản quá lớn để lưu trên máy.');
+      await this.snapshotLocked(await this.load(), id, 'Trước khi khôi phục',
+        [[stepsKey(id), steps], [itemsKey(id), items], [sketchKey(id), sketch]], data.steps.length);
     });
   }
   activeId(): Promise<string | null> { return this.run(async () => (await this.load()).activeId); }
   get(id: string): Promise<ProjectEntry | undefined> { return this.run(async () => (await this.load()).projects.find(p => p.id === id)); }
 
-  create(name: string, steps: Step[] = [], activate = true): Promise<ProjectEntry> {
+  create(name: string, steps: Step[] = [], activate = true, extra?: {items?: ItemState; sketch?: SketchDraft}): Promise<ProjectEntry> {
     return this.run(async () => {
       const index = await this.load();
       if (index.projects.length >= MAX_PROJECTS) throw Error('Đã đạt giới hạn ' + MAX_PROJECTS + ' dự án.');
       const text = JSON.stringify(checkSteps(steps));
       if (text.length > MAX_LOCAL_CAD_CHARS) throw Error('Dữ liệu CAD quá lớn để lưu trên thiết bị.');
       const time = this.now(), entry: ProjectEntry = { id: this.newId(), name: cleanName(name), createdAt: time, updatedAt: time, stepCount: steps.length };
-      await this.storage.setItem(stepsKey(entry.id), text);
-      await this.writeIndex({ ...index, activeId: activate ? entry.id : index.activeId, projects: [...index.projects, entry] });
+      const values: [string,string][] = [[stepsKey(entry.id), text]];
+      if (extra) values.push([itemsKey(entry.id), JSON.stringify(sanitizeItems(extra.items))], [sketchKey(entry.id), JSON.stringify(sanitizeDraft(extra.sketch))]);
+      if (values.some(([, value]) => value.length > MAX_LOCAL_CAD_CHARS)) throw Error('Dữ liệu dự án quá lớn để lưu trên thiết bị.');
+      await this.writeBatch({ ...index, activeId: activate ? entry.id : index.activeId, projects: [...index.projects, entry] }, values);
       return entry;
     });
   }
@@ -273,16 +335,13 @@ export class ProjectLibrary {
     });
   }
   // Tự lưu bước. Khi phiên bản gần nhất đã cũ hơn autoVersionMs, giữ trạng thái trước đó thành phiên bản.
-  saveSteps(id: string, steps: Step[], autoVersionMs = AUTO_VERSION_MS): Promise<void> {
+  saveSteps(id: string, steps: Step[], autoVersionMs = AUTO_VERSION_MS, items?: ItemState): Promise<void> {
     return this.run(async () => {
-      let index = await this.load();
-      const entry = this.live(index, id);
       const text = JSON.stringify(steps);
       if (text.length > MAX_LOCAL_CAD_CHARS) throw Error('Dữ liệu CAD quá lớn để lưu trên thiết bị.');
-      const last = entry.versions?.at(-1);
-      if (!last || this.now() - last.savedAt >= autoVersionMs) index = await this.snapshotLocked(index, id, 'Tự động');
-      await this.storage.setItem(stepsKey(id), text);
-      await this.update(index, id, p => ({ ...p, stepCount: steps.length, updatedAt: this.now() }));
+      const changes: [string,string][] = [[stepsKey(id), text]];
+      if (items) changes.push([itemsKey(id), JSON.stringify(sanitizeItems(items))]);
+      await this.snapshotLocked(await this.load(), id, 'Tự động', changes, steps.length, autoVersionMs);
     });
   }
   // Giữ bản bước lỗi trước khi người dùng chọn mở bản trống.
@@ -359,13 +418,15 @@ export class ProjectLibrary {
       this.live(await this.load(), id);
       const text = JSON.stringify(sanitizeDraft(draft));
       if (text.length > MAX_LOCAL_CAD_CHARS) throw Error('Phác thảo quá lớn để lưu trên thiết bị.');
-      await this.storage.setItem(sketchKey(id), text);
+      await this.snapshotLocked(await this.load(), id, 'Tự động', [[sketchKey(id), text]], undefined, AUTO_VERSION_MS);
     });
   }
   saveItems(id: string, items: ItemState): Promise<void> {
     return this.run(async () => {
       this.live(await this.load(), id);
-      await this.storage.setItem(itemsKey(id), JSON.stringify(sanitizeItems(items)));
+      const text = JSON.stringify(sanitizeItems(items));
+      if (text.length > MAX_LOCAL_CAD_CHARS) throw Error('Dữ liệu vật thể quá lớn để lưu trên thiết bị.');
+      await this.snapshotLocked(await this.load(), id, 'Tự động', [[itemsKey(id), text]], undefined, AUTO_VERSION_MS);
     });
   }
 }

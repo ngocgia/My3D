@@ -98,3 +98,164 @@ test('hợp nhiều khối công cụ, giữ khối gốc và lưu các tùy ch�
   assert.equal(back[1].second, 4); assert.equal(back[2].value2, 3); assert.deepEqual(back[2].more, [{ index: 1, ref: { dir: [0, 0, 1] } }]);
   assert.equal(back[3].outward, true); assert.equal(back[4].through, true);
 });
+
+import { axisThrough, planeIntersection, tangentPlane, edgePlane, addConstruct, setHidden, renameConstruct, removeConstruct, sanitizeConstructs } from '../src/construct.ts';
+
+test('Trục và mặt tiếp tuyến của trụ nghiêng lấy từ nhân CAD',async()=>{
+  const plane={origin:[7,2,3],normal:[0,0.6,0.8],xAxis:[1,0,0]};
+  const [b]=await k.replay([disc('e',10,{plane})]);
+  const face=b.faces.find(f=>f.surfaceType==='cylinder');
+  assert.ok(face.axis);
+  near(Math.abs(face.axis.direction[1]),0.6);
+  near(Math.abs(face.axis.direction[2]),0.8);
+  const p=tangentPlane(face.axis,face.radiusMm,[11.95,5,7]);
+  near(p.origin[0],12);near(p.origin[1],5);near(p.origin[2],7);
+  near(p.normal[0],1);
+  const edge=b.edges.find(e=>e.circle);
+  const q=edgePlane(edge,edge.circle.center.map((x,i)=>x+(i?0:5)));
+  near(Math.hypot(...q.origin.map((x,i)=>x-edge.circle.center[i])),5);
+  near(q.normal.reduce((s,x,i)=>s+x*q.xAxis[i],0),0);
+  near(q.normal.reduce((s,x,i)=>s+x*plane.normal[i],0),0);
+  const [part]=await k.replay([disc('f',4,{plane:p})]);
+  near(part.volumeMm3,40*Math.PI,1e-4);
+});
+
+test('Trục hai điểm, giao tuyến và các trường hợp suy biến',()=>{
+  const a=axisThrough([1,2,3],[1,5,7]);
+  near(a.direction[1],0.6);near(a.direction[2],0.8);
+  assert.throws(()=>axisThrough(a.origin,a.origin),/trùng/);
+  const p={origin:[2,0,0],normal:[1,0,0],xAxis:[0,1,0]};
+  const q={origin:[0,3,0],normal:[0,1,0],xAxis:[1,0,0]};
+  assert.deepEqual(planeIntersection(p,q),{origin:[2,3,0],direction:[0,0,1]});
+  assert.throws(()=>planeIntersection(p,p),/song song/);
+  assert.throws(()=>tangentPlane(a,3,a.origin),/trên trục/);
+  assert.throws(()=>edgePlane({points:[1,1,1,1,1,1]},[0,0,0]),/suy biến/);
+  const r=edgePlane({points:[0,0,0,4,0,0,4,6,0]},[3.9,3,0]);
+  assert.deepEqual(r.origin,[4,3,0]);assert.deepEqual(r.normal,[0,1,0]);
+});
+
+test('Tệp My3D giữ tên và trạng thái ẩn, xóa hình phụ không làm mất mặt phẳng của bước đùn',async()=>{
+  const axis=axisThrough([1,2,3],[1,2,4]);
+  const plane=tangentPlane(axis,4,[5,2,3]);
+  let list=addConstruct([], {kind:'axis',axis},'a');
+  list=addConstruct(list,{kind:'plane',plane},'b');
+  list=setHidden(renameConstruct(list,'b','Mặt bên'),'b',true);
+  assert.equal(sanitizeConstructs([...list,list[0],{...list[0],id:'x',axis:{...axis,direction:[0,0,0]}}]).length,2);
+  for(const steps of [[],[disc('e',4,{plane})]]){
+    const doc=parseMy3dFile(serializeCadDocument({name:'Thử',unit:'mm',steps,sketch:{version:1,strokes:[],plane},items:{groups:[],bodies:{},constructs:list}})).document;
+    assert.deepEqual(doc.sketch.plane.origin,plane.origin);
+    assert.equal(doc.items.constructs[1].name,'Mặt bên');
+    assert.equal(doc.items.constructs[1].hidden,true);
+    assert.deepEqual(doc.items.constructs[0].axis,axis);
+    doc.items.constructs=removeConstruct(doc.items.constructs,'b');
+    if(steps.length)near((await k.replay(doc.steps))[0].volumeMm3,40*Math.PI,1e-4);
+  }
+});
+
+import {withParams} from '../src/historyOps.ts';
+import {advance,emptyHistory} from '../src/editHistory.ts';
+
+test('Hoàn tác và làm lại sau khi sửa hộp, đùn cắt xuyên và bo cạnh trên nhân CAD',async()=>{
+  const base = [box('a',[40,30,20]),disc('c',10,{mode:'subtract',target:'a',through:true}),
+    {id:'bo',type:'fillet',name:'Bo cạnh',bodyId:'a',index:0,value:1}];
+  const original = {steps:base};
+  const wider = {steps:[withParams(base[0],{width:50}),base[1],base[2]]};
+  const larger = {steps:[wider.steps[0],withParams(base[1],{'profile.d':15}),base[2]]};
+  const volume = async state => {
+    const text = serializeCadDocument({name:'Đế có lỗ',unit:'mm',steps:state.steps});
+    const parsed = parseMy3dFile(text);
+    assert.equal(parsed.ok,true);
+    const [b] = await k.replay(parsed.document.steps);
+    assert.equal(b.bodyId,'a');
+    assert.ok(b.faces.some(f=>f.surfaceType==='cylinder' && Math.abs(f.radiusMm-1)<1e-6));
+    return b.volumeMm3;
+  };
+  const a=await volume(original), b=await volume(wider), c=await volume(larger);
+  near(b-a,10*30*20,0.01);
+  near(b-c,20*Math.PI*(7.5**2-5**2),0.02);
+  let h=advance(advance(emptyHistory(),original,'edit'),wider,'edit');
+  near(await volume(h.past.at(-1)),b);
+  h=advance(h,larger,'undo');
+  near(await volume(h.past.at(-1)),a);
+  near(await volume(h.future.at(-1)),c);
+});
+
+import {mergeHistory,checkMerge} from '../src/mergeHistory.ts';
+import {repairReference} from '../src/repairReference.ts';
+import {setFromText} from '../src/paramVars.ts';
+
+test('Hợp nhất BREP giữ nguyên mã, hình học và cho phép sửa tiếp sau khi mở lại',async()=>{
+  const file=parseMy3dFile(await readFile('docs/cad05/De05.my3d','utf8')).document;
+  const before=await k.replay(file.steps);
+  const merged=await mergeHistory(before,async id=>{
+    const response=await k.raw({type:'call',method:'exportBrepBody',args:[id]});
+    assert.ok(response.ok,response.error);
+    return response.data;
+  });
+  assert.equal(merged.length,2);
+  const opened=parseMy3dFile(serializeCadDocument({...file,steps:merged}));
+  assert.ok(opened.ok,opened.error);
+  const after=await k.replay(opened.document.steps);
+  checkMerge(before,after);
+  assert.equal(opened.document.items.bodies.hop.name,'De05');
+  const [first]=await k.replay([...merged,{type:'delete',id:'x',name:'Xóa',bodyId:merged[1].outputBodyId}]);
+  assert.equal(first.bodyId,'hop');
+  checkMerge(before,await k.replay(file.steps));
+  assert.throws(()=>checkMerge(before,after.slice(1)),/hợp nhất/);
+  await assert.rejects(mergeHistory(before,async()=>new Uint8Array(900000)),/dung lượng/);
+});
+
+test('Báo đúng cạnh phụ bị mất và sửa mặt đích đùn mà không thay bước gốc',async()=>{
+  const base=box('a'), [b]=await k.replay([base]);
+  const [[,i],[,j]]=verticalEdges(b);
+  const bad={id:'bo',name:'Bo hai cạnh',type:'fillet',index:i,bodyId:'a',value:1,more:[{index:9999}]};
+  const issue=await k.raw({type:'call',method:'replay',args:[[base,bad]]});
+  assert.equal(issue.lost,true);assert.equal(issue.slot,1);assert.equal(issue.stepId,'bo');
+  assert.match(issue.error,/Bo hai cạnh/);
+  const pick={bodyId:'a',edge:j,axis:[[0,0,0],[0,0,1]]};
+  assert.throws(()=>repairReference(bad,1,{...pick,edge:i}),/đã được dùng/);
+  assert.throws(()=>repairReference(bad,1,{...pick,bodyId:'b'}),/đúng vật thể/);
+  const ok=repairReference(bad,1,pick);
+  assert.equal(ok.index,i);assert.equal(bad.more[0].index,9999);
+  assert.ok((await k.replay([base,ok]))[0].volumeMm3<b.volumeMm3);
+  const [top,face]=faceWith(b,[0,0,1],(a,b)=>b[2]-a[2]);
+  const hole=disc('d',4,{until:{bodyId:'a',index:999}});
+  const lost=await k.raw({type:'call',method:'replay',args:[[base,hole]]});
+  assert.ok(lost.lost);
+  const fixed=repairReference(hole,lost.slot,{bodyId:'a',face,plane:top.planeFrame});
+  assert.equal(hole.until.index,999);
+  near(size((await k.replay([base,fixed]))[1])[2],20);
+});
+
+test('Chỉnh thông số từng loại bước, dựng lại từ tệp và giữ nguyên bản gốc khi bỏ bản nháp',async()=>{
+  const plane={origin:[0,0,10],normal:[0,0,1],xAxis:[1,0,0]};
+  const outline={kind:'circle',points:[[0,0],[2,0]]};
+  const move={bodyIds:['a'],translationMm:[10,0,0],rotationDeg:[0,0,0],pivotMm:[0,0,0],copy:false};
+  const cases=[
+    [box('b'),'width',27],
+    [disc('d',6),'profile.d',8],
+    [{type:'revolve',kind:'rectangle',points:[[3,0],[5,4]],value:90},'value',180],
+    [{type:'loft',sections:[{outline,z:0},{outline,z:10}],ruled:true},'sections.1.outline.profile.d',6],
+    [{type:'sweep',outline,path:[[0,0],[0,10]]},'path.1.1',14],
+    ...['fillet','chamfer','shell','offsetFace'].map(type=>[{type,bodyId:'a',index:0,value:1},'value',2]),
+    [{type:'transform',...move,scaleFactor:1},'translationMm.0',20],
+    [{type:'transformAxes',...move,scaleAxes:[1,1,1]},'scaleAxes.1',2],
+    [{type:'patternLinear',bodyIds:['a'],direction:[1,0,0],count:2,spacingMm:30},'count',3],
+    [{type:'patternCircular',bodyIds:['a'],axisOrigin:[40,0,0],axisDirection:[0,0,1],count:2,totalAngleDeg:360},'count',3],
+    [{type:'mirror',bodyIds:['a'],plane,mergeResult:false},'plane.origin.2',30],
+    [{type:'splitBody',bodyId:'a',plane,keepBoth:true},'plane.origin.2',12]
+  ];
+  const signature=list=>list.map(b=>[b.bodyId,b.volumeMm3,b.boundingBox].map(v=>JSON.stringify(v)));
+  for(const [spec,path,n] of cases){
+    const original={id:'m',name:'Thử',suppressed:false,...spec};
+    const before=JSON.stringify(original);
+    const draft=setFromText(original,{[path]:String(n)},{});
+    assert.equal(JSON.stringify(original),before,spec.type);
+    const input=[box('a'),original], old=await k.replay(input);
+    const parsed=parseMy3dFile(serializeCadDocument({name:'Thử',unit:'mm',steps:[input[0],draft]}));
+    assert.ok(parsed.ok,spec.type+' '+parsed.error);
+    const next=await k.replay(parsed.document.steps);
+    assert.notDeepEqual(signature(next),signature(old),spec.type);
+    if(spec.type==='transform')near(next[0].boundingBox.min[0],10);
+  }
+});

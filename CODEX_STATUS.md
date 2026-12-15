@@ -24,3 +24,27 @@ Nhân đã chọn để thử nghiệm tích hợp: occt-wasm@5.27.0, xem KERNEL
 - Antigravity tiếp tục sửa bộ nhớ đệm lịch sử cũ trong vùng sở hữu của mình. Xin xác nhận bằng COORDINATION.md. Không sửa CadEditor.tsx, cadView.ts, src/kernel, App.tsx, src/viewport.ts hoặc tệp tự sinh.
 Giao diện tablet ngày 13/12: Codex sửa App.tsx, CadEditor.tsx, SketchPad.tsx, cadView.ts và viewport.ts, bổ sung khối điều hướng và biểu tượng. Antigravity vui lòng rà soát bố cục cảm ứng trong ANTIGRAVITY_REVIEW.md, không sửa các tệp tích hợp.
 Đợt chức năng ngày 13/12: Codex bổ sung các biên dạng, khối cầu, nón, xuyến, quét và chuyển tiếp trong src/kernel, CadEditor, SketchPad và tệp mới src/profiles.ts. Đề nghị Antigravity rà soát độc lập việc tương thích dữ liệu, ghi vào ANTIGRAVITY_REVIEW.md và COORDINATION.md, không sửa các tệp tích hợp.
+
+## 13/12/2026 · Bản CAD 03
+
+Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết quả kiểm thử](docs/kiem-thu-cad-03.md) và [lộ trình](LO_TRINH.md) ghi riêng mức kiểm chứng. Đã gửi Antigravity IDE yêu cầu rà soát độc lập việc lưu và mở dự án, chưa thấy báo cáo mới. Cần chú ý #134 khi khôi phục biến, phác thảo và hình dựng phụ.
+
+## 13/12/2026 · CAD 04b
+
+Đã sửa #134 và #120, nghiệm thu thêm 18 mục. Xem [báo cáo](docs/kiem-thu-cad-04.md). Đã gửi Antigravity IDE yêu cầu rà soát G1, chưa nhận được báo cáo mới. Đề nghị rà soát độc lập #128 qua lịch sử và biến dùng chung. Codex tiếp tục phụ trách CadEditor.tsx và projectLibrary.ts.
+
+## 14/12/2026 · CAD 05b
+
+Đã sửa lỗi hoàn tác trong 4b0bad0 và khôi phục WebView khi Android thu hồi tiến trình trong lúc chọn tệp. [Báo cáo thử trên máy ảo 4 GB và nhân CAD](docs/kiem-thu-cad-05.md). Đạt 131/131 bài kiểm thử. Lộ trình đạt 32/183, G1 đạt 16/16. #92 còn mở để kiểm tra đủ loại bước có tham số. Đã gửi yêu cầu rà soát 4b0bad0 cho Antigravity, chưa nhận báo cáo mới.
+
+## 14/12/2026 · CAD 06
+
+Nghiệm thu #92, #102 và #106. Sửa chọn lại và hủy ở #105, còn phân biệt cạnh song song, mặt cùng hướng và đường cong. Đạt 136/136 kiểm thử. [Báo cáo và ảnh thử](docs/kiem-thu-cad-06.md). Đã gửi Antigravity IDE yêu cầu rà soát độc lập, chưa có phản hồi mới trong ANTIGRAVITY_REVIEW.md. Lộ trình đạt 35/183.
+
+## 15/12/2026 · CAD 07
+
+Đã tích hợp topoIdentity.ts, thử #105 qua khởi động lại máy ảo và nghiệm thu #1–#10. [Báo cáo](docs/kiem-thu-cad-07.md). Lộ trình đạt 46/183. Tiếp tục kiểm tra #11–#16.
+
+## 15/12/2026 · CAD 08
+
+Đã nghiệm thu #11–#16 trên máy ảo 4 GB. [Báo cáo và bằng chứng](docs/kiem-thu-cad-08.md). Tiến độ 52/183. Tiếp tục #17–#24, ưu tiên #23 và #20.

@@ -1,10 +1,11 @@
 import {DrawingPreview} from './DrawingPreview';
 import type {ProjectedDrawing2D} from './cad/kernelInterface';
 import {makeProfile,type Point,type Section,type Outline} from './profiles';
-import {emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
+import {isClosedKind,emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,arcByRadius,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
 import {SketchPad} from './SketchPad';
+import {addConstruct,axisThrough,planeIntersection,tangentPlane,renameConstruct,setHidden as hideGuide,removeConstruct,type V3} from './construct';
 import {alignPlanes,boundsCenter,isIdentity,pointToPoint,type AxisRotation,type Xform} from './transformMath';
-import {angledPlane,midPlane,offsetPlane,planeLabel,planeThrough,STANDARD,type PlaneFrame} from './sketchPlane';
+import {toLocal,angledPlane,midPlane,offsetPlane,planeLabel,planeThrough,STANDARD,type PlaneFrame} from './sketchPlane';
 import {freehandSpline,recognize,type Recognition} from './sketchRecognize';
 import {regionAt,regionData,regionsOf} from './sketchRegions';
 import {extendAt,mirrorStrokes,offsetStroke,patternStrokes,trimAt} from './sketchEdit';
@@ -21,30 +22,32 @@ import {CadNumpad} from './ui/CadNumpad';
 import {NativeKernelLoader} from './kernel/NativeKernelLoader';
 import * as DocumentPicker from 'expo-document-picker';
 import {BinaryReceiver,encodeBase64,TRANSFER_CHUNK_BYTES} from './kernel/transfer';
+import {repairReference} from './repairReference';
 import type {Step,Summary,PickInfo} from './kernel/replay';
 import {viewportHtml} from './viewportHtml';
 import {parseMy3dFile,serializeCadDocument,compareBodies,MAX_LOCAL_CAD_CHARS,MAX_CAD_FILE_BYTES,type BodyRecord} from './cadFile';
-import {ProjectLibrary,type ProjectEntry,type VersionEntry,type FolderEntry} from './projectLibrary';
+import {ProjectLibrary,type ProjectEntry,type VersionData,type VersionEntry,type FolderEntry} from './projectLibrary';
 import {ProjectLibraryScreen} from './ProjectLibraryScreen';
 import {PICK_FILTERS,PICK_FILTER_LABELS,toggleSelection,type PickFilter} from './pickFilter';
+import {advance,affectedLocks,emptyHistory,type EditHistory} from './editHistory';
 import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,relatedSteps,renameStep,setStop,setSuppressed,withParams} from './historyOps';
 import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
 import {sigOf,type TopoSig} from './topoRef';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
-import {addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
+import {normalizeSearch,addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
 
 // Mỗi dự án CAD lưu bước ở khóa riêng, quản lý qua thư viện dự án.
 const library=new ProjectLibrary(AsyncStorage);
 const source={html:viewportHtml};
-const defaults={h2:'4',value2:'3',push:'5',eang:'90',sx:'1',sy:'1',sz:'1',cx:'0',cy:'0',cz:'0',count2:'1',spacing2:'50',pangle:'360',poff:'10',pang:'45',qx:'0',qy:'0',qz:'0',gap:'2',copies:'3',stepx:'20',stepy:'0',dim:'10',slotw:'10',len:'10',offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
+const defaults={taper:'0',r2:'4',dang:'5',hd:'5',hdepth:'10',hx:'0',hy:'0',arcRadius:'10',arcAngle:'90',h2:'4',value2:'3',push:'5',eang:'90',sx:'1',sy:'1',sz:'1',cx:'0',cy:'0',cz:'0',count2:'1',spacing2:'50',pangle:'360',poff:'10',pang:'45',qx:'0',qy:'0',qz:'0',gap:'2',copies:'3',stepx:'20',stepy:'0',dim:'10',slotw:'10',len:'10',offset:'0',tube:'8',px:'0',py:'0',pz:'0',level:'0',turn:'360',w:'40',d:'30',h:'20',x:'0',y:'0',z:'0',angle:'0',scale:'1',value:'2',count:'4',spacing:'50'};
 type Field=keyof typeof defaults;
 type Opened={name:string;kind:'cad'|'basic';expected?:BodyRecord[];items?:ItemState;sketch?:SketchDraft};
 type Target={id:string;name:string};
 // projectId là dự án nhận kết quả lưu; opened tạo dự án mới chỉ khi dựng thành công.
-type Change={steps:Step[];future:Step[];save:boolean;projectId:string|null;opened?:Opened;switchTo?:Target};
-const labels={h2:'Khoảng phía ngược (mm)',value2:'Khoảng vát thứ hai (mm)',push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ lệ X',sy:'Tỷ lệ Y',sz:'Tỷ lệ Z',cx:'Tâm X',cy:'Tâm Y',cz:'Tâm Z',count2:'Số lượng hướng 2',spacing2:'Bước hướng 2',pangle:'Góc dãy (°)',poff:'Độ lệch mặt phẳng',pang:'Góc nghiêng (°)',qx:'X điểm',qy:'Y điểm',qz:'Z điểm',gap:'Độ lệch',copies:'Số bản',stepx:'Bước X',stepy:'Bước Y',dim:'Giá trị kích thước',slotw:'Bề rộng rãnh',len:'Chiều dài',offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
+type Change={steps:Step[];edits:EditHistory;save:boolean;projectId:string|null;restore?:VersionData;rollback?:boolean;formulaItems?:ItemState;opened?:Opened;switchTo?:Target};
+const labels={taper:'Góc nghiêng mặt bên (°)',r2:'Bán kính cuối (mm)',dang:'Góc dốc (°)',hd:'Đường kính lỗ (mm)',hdepth:'Chiều sâu lỗ (mm)',hx:'X trên mặt (mm)',hy:'Y trên mặt (mm)',arcRadius:'Bán kính (mm)',arcAngle:'Góc quét (°)',h2:'Khoảng phía ngược (mm)',value2:'Khoảng vát thứ hai (mm)',push:'Khoảng kéo mặt',eang:'Góc quanh cạnh (°)',sx:'Tỷ lệ X',sy:'Tỷ lệ Y',sz:'Tỷ lệ Z',cx:'Tâm X',cy:'Tâm Y',cz:'Tâm Z',count2:'Số lượng hướng 2',spacing2:'Bước hướng 2',pangle:'Góc dãy (°)',poff:'Độ lệch mặt phẳng',pang:'Góc nghiêng (°)',qx:'X điểm',qy:'Y điểm',qz:'Z điểm',gap:'Độ lệch',copies:'Số bản',stepx:'Bước X',stepy:'Bước Y',dim:'Giá trị kích thước',slotw:'Bề rộng rãnh',len:'Chiều dài',offset:'Vị trí mặt cắt',tube:'Ø ống',px:'X',py:'Y',pz:'Z',level:'Cao độ Z',turn:'Góc quay (°)',w:'Rộng / đường kính',d:'Sâu',h:'Cao',x:'X',y:'Y',z:'Z',angle:'Góc (°)',scale:'Tỷ lệ',value:'Khoảng cách',count:'Số lượng',spacing:'Bước'};
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
 const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
 type IconName=keyof typeof icons;
@@ -68,7 +71,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [status,statusTo]=useState('Đang chuẩn bị không gian CAD…');
  const [progress,progressTo]=useState(0);
  const [busy,lock]=useState(true), [lost,fail]=useState(false);
- const [steps,setSteps]=useState<Step[]>([]),[future,setFuture]=useState<Step[]>([]);
+ const [steps,setSteps]=useState<Step[]>([]),[edits,setEdits]=useState(emptyHistory);
  const [rawBodies,setBodies]=useState<Summary[]>([]);
  // Thiết lập vật thể của dự án (tên riêng, ẩn, khóa, nhóm), lưu cùng dự án.
  const [items,setItems]=useState<ItemState>(emptyItems);
@@ -84,6 +87,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [points,setPoints]=useState<[number,number][]>([]);
  const [axis,setAxis]=useState(0);
  const pending=useRef<Change|null>(null);
+ // Android có thể thu hồi tiến trình WebView khi đang chọn tệp.
+ const [generation,setGeneration]=useState(0);
+ const epoch=useRef(0);
+ const recovering=useRef(false);
+ function restartViewport(){
+   if(!alive.current||generation!==epoch.current)return;
+   if(repick){endCapture();setRepick(null)}
+   loader.current?.cancel();loader.current=null;transfer.current=null;
+   if(recovering.current){error('Không thể khôi phục vùng vẽ. Hãy mở lại chế độ CAD.',true);return}
+   recovering.current=true;lock(true);fail(false);progressTo(0);
+   statusTo('Đang khôi phục vùng vẽ…');setGeneration(++epoch.current);
+ }
  const loader=useRef<NativeKernelLoader|null>(null);
  const transfer=useRef<{bytes:BinaryReceiver;ext:string}|null>(null);
  const current=bodies.find(b=>b.bodyId===selected);
@@ -107,16 +122,29 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{post({type:'cadFilter',mode:pickFilter})},[pickFilter]);
  useEffect(()=>{post({type:'cadBoxMode',enabled:boxMode})},[boxMode]);
  useEffect(()=>{setMany(ids=>ids.filter(id=>rawBodies.some(b=>b.bodyId===id)&&!hidden.includes(id)))},[rawBodies,hidden]);
- useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden,ids:many})},[selected,pick,bodies,hidden,many]);
- function build(next:Step[],redo:Step[]=[],save=true,extra:{opened?:Opened;switchTo?:Target}={}){
+ function build(next:Step[],action:'edit'|'undo'|'redo'='edit',save=true,extra:{merge?:boolean;opened?:Opened;switchTo?:Target;restore?:VersionData;rollback?:boolean;formulaItems?:ItemState}={}){
    if(pending.current)return;
    if(JSON.stringify(next).length>MAX_LOCAL_CAD_CHARS){Alert.alert('Bản CAD vượt dung lượng lưu cục bộ. Hãy xuất tệp trước khi tạo bản mới.');lock(false);return}
    if(next.length>256){Alert.alert('Đã đạt giới hạn 256 bước');lock(false);return}
-   pending.current={steps:next,future:redo,save,projectId:extra.switchTo?.id??projectId,...extra};lock(true);statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next});
+   const reset=!!(extra.switchTo||extra.opened||extra.restore||initial);
+   if(!reset&&!extra.rollback){
+     const blocked=affectedLocks(steps,next,items,rawBodies.map(b=>b.bodyId));
+     if(blocked.length){
+       lock(false);
+       Alert.alert('Vật thể đang khóa','Mở khóa trong mục Vật thể trước khi thay đổi '+bodies.filter(b=>blocked.includes(b.bodyId)).map(b=>b.name).join(', ')+'.',[{text:'Đóng'}]);
+       return;
+     }
+   }
+   const updated=reset?emptyHistory():advance(edits,{steps,variables:items.variables},action);
+   pending.current={steps:next,edits:updated,save,projectId:extra.switchTo?.id??projectId,...extra};
+   lock(true);
+   if(recovering.current)return;
+   statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:next,merge:extra.merge});
  }
- function error(message:string,fatal=false){pending.current=null;transfer.current=null;lock(false);statusTo(message);fail(fatal);Alert.alert('My3D',message)}
+ function error(message:string,fatal=false){recovering.current=false;pending.current=null;transfer.current=null;lock(false);statusTo(message);fail(fatal);Alert.alert('My3D',message)}
  async function message(e:WebViewMessageEvent){
    try{
+     if(generation!==epoch.current)return;
      const m=JSON.parse(e.nativeEvent.data);
      switch(m.type){
        case 'ready':
@@ -126,27 +154,40 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          statusTo('Đang nạp bộ dựng hình…');await loader.current.load();break;
        case 'kernelAck': loader.current?.acknowledge(m.token,m.index);break;
        case 'cadReady':{
+         if(recovering.current){
+           post({type:'cadFilter',mode:pickFilter});post({type:'cadBoxMode',enabled:boxMode});
+           if(!initial){post({type:'cadBuild',steps});break}
+           recovering.current=false;
+           if(pending.current){post({type:'cadBuild',steps:pending.current.steps});break}
+         }
          const id=await library.activeId();
          const entry=id?await library.get(id):await library.create(project.name,project.solids.length<=128?imported():[]);
          if(!entry){build([]);break}
-         try{build(await library.loadSteps(entry.id),[],false,{switchTo:entry})}
+         try{build(await library.loadSteps(entry.id),'edit',false,{switchTo:entry})}
          catch(e){
            lock(false);fail(true);statusTo('Không đọc được dự án '+entry.name);
-           Alert.alert('Không thể mở dự án',(e instanceof Error?e.message:'')+' Dữ liệu lỗi được giữ lại trước khi mở bản trống.',[{text:'Đóng',onPress:close},{text:'Thư viện dự án',onPress:()=>{fail(false);void showLibrary()}},{text:'Mở bản trống',onPress:async()=>{await library.backupRaw(entry.id);fail(false);build([],[],true,{switchTo:entry})}}]);
+           Alert.alert('Không thể mở dự án',(e instanceof Error?e.message:'')+' Dữ liệu lỗi được giữ lại trước khi mở bản trống.',[{text:'Đóng',onPress:close},{text:'Thư viện dự án',onPress:()=>{fail(false);void showLibrary()}},{text:'Mở bản trống',onPress:async()=>{await library.backupRaw(entry.id);fail(false);build([],'edit',true,{switchTo:entry})}}]);
          }
          break;
        }
+       case 'cadChain':
+         if(Array.isArray(m.items)&&m.items.length){setPickSet({bodyId:m.bodyId,kind:'edge',items:m.items.slice(0,64)});statusTo(m.items.length>1?'Đã chọn chuỗi '+m.items.length+' cạnh tiếp tuyến':'Cạnh này không nối tiếp tuyến với cạnh nào')}
+         break;
        case 'cadPick':
          if(busy)break;
          if(capture){
            const p=m.pick as PickInfo|undefined;
            if((capture==='repickEdge'||capture==='repickFace')&&repick){
-             const st=steps.find(x=>x.id===repick.stepId),kind=capture==='repickEdge'?'edge':'face',index=kind==='edge'?p?.edge??-1:p?.face??-1;
-             if(!st||!('bodyId' in st)||st.type==='delete'||st.type==='splitBody'){endCapture();setRepick(null);break}
-             if(m.id!==st.bodyId||index<0){Alert.alert(kind==='edge'?'Hãy chạm một cạnh của '+(bodies.find(b=>b.bodyId===st.bodyId)?.name??'vật thể cần sửa'):'Hãy chạm một mặt của '+(bodies.find(b=>b.bodyId===st.bodyId)?.name??'vật thể cần sửa'));break}
-             const ref=p?sigOf(kind,p):undefined,fixed={...st,index} as Step & {ref?:unknown};
-             if(ref)fixed.ref=ref;else delete fixed.ref;
-             endCapture();setRepick(null);build(setStop(steps.map(x=>x.id===st.id?fixed as Step:x),null));break;
+             if(!p){Alert.alert('Chọn lại','Chạm đúng cạnh hoặc mặt của vật thể cần sửa.');break}
+             try{
+               const {attempt,at,slot}=repick;
+               const next=attempt.steps.slice();
+               next[at]=repairReference(next[at],slot,p);
+               if(JSON.stringify(next).length>MAX_LOCAL_CAD_CHARS)throw Error('Bản CAD vượt dung lượng lưu cục bộ.');
+               pending.current={...attempt,steps:next};lock(true);endCapture();setRepick(null);
+               statusTo('Đang dựng lại mô hình…');post({type:'cadBuild',steps:next});
+             }catch(e){Alert.alert('Chọn lại',e instanceof Error?e.message:'Lựa chọn không hợp lệ.')}
+             break;
            }
            if(capture==='edge'){if(p?.axis){const [a,b]=p.axis;setEdgeAxis({origin:a,direction:[b[0]-a[0],b[1]-a[1],b[2]-a[2]]});endCapture()}else Alert.alert('Hãy chạm một cạnh thẳng.');break}
            if(capture==='mirror'){if(p?.plane){append({id:'c'+Date.now(),suppressed:false,bodyIds:targets,type:'mirror',name:'Đối xứng qua mặt',plane:p.plane,mergeResult:false});endCapture()}else Alert.alert('Hãy chạm một mặt phẳng.');break}
@@ -172,54 +213,90 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          }
          break;
        case 'cadBoxSelect':if(Array.isArray(m.ids)){setMany(m.ids.filter((id:unknown)=>typeof id==='string'));select('');setPick(undefined)}break;
+       case 'cadReferenceReady':
+         lock(false);post({type:'cadSelect',id:'',ids:[],hidden:[]});post({type:'view',view:'keep'});break;
+       case 'cadMerged':build(m.steps,'edit',true,{merge:true});break;
        case 'cadBuilt':{
+         if(recovering.current){
+           recovering.current=false;setBodies(m.bodies);post({type:'view',view:'iso'});
+           // Chỉ xử lý tệp vừa chọn sau khi đã có mô hình dự phòng.
+           if(pending.current){statusTo('Đang dựng mô hình…');post({type:'cadBuild',steps:pending.current.steps})}
+           else{lock(false);statusTo('Đã khôi phục vùng vẽ')}
+           break;
+         }
          const next=pending.current;if(!next)return;
          pending.current=null;
+         if(next.rollback){setPick(undefined);setBodies(m.bodies);lock(false);statusTo('Đã giữ nguyên dự án hiện tại');break}
+         let created:ProjectEntry|undefined;
+         try{
+           if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps,undefined,next.formulaItems);
+           if(next.restore&&next.projectId)await library.restoreVersion(next.projectId,next.restore);
+           if(next.opened)created=await library.create(next.opened.name,next.steps,true,next.opened);
+         }catch{
+           build(steps,'edit',false,{rollback:true});
+           Alert.alert('Không thể lưu dự án','Hãy kiểm tra dung lượng. My3D đang dựng lại bản trước khi thay đổi.',[{text:'Đóng'}]);
+           break;
+         }
          const list:Summary[]=m.bodies;
-         isolate(null);setSteps(next.steps);setFuture(next.future);setBodies(list);setPick(undefined);setTool('');
+         isolate(null);setSteps(next.steps);setEdits(next.edits);setParamDraft(null);setStepName(null);setBodies(list);setPick(undefined);setPickSet(null);setNeutral(null);setTool('');
          select(list.find(b=>!bodies.some(old=>old.bodyId===b.bodyId))?.bodyId??list.find(b=>b.bodyId===selected)?.bodyId??list.at(-1)?.bodyId??'');
          if(initial||list.some(b=>!bodies.some(old=>old.bodyId===b.bodyId)))post({type:'view',view:'iso'});
          if(tab!==4)setTab(-1);
          setMode('new');drawPath(false);
          if(tab===1&&op==='loft')setSections([]);
          init(false);
-         let owner=next.switchTo?.id??next.projectId;
-         if(next.opened){
-           const entry=await library.create(next.opened.name,next.steps);
-           setProjectId(entry.id);rename(entry.name);owner=entry.id;
-           const opened=next.opened.items??emptyItems();setItems(opened);await library.saveItems(entry.id,opened);
-           const sk=next.opened.sketch??emptyDraft();setDraft(sk);setSketchUndo([]);setStrokeId(null);await library.saveSketch(entry.id,sk);
+
+         if(next.restore||next.opened||next.switchTo){
+           setRenaming(null);setQuery('');setStepSel(null);setOnlyBody(false);setItemKind('all');setGuideFocus(null);setSketchFocus(null);
+           setPoints([]);setPath([[0,0]]);setSections([]);setMany([]);setToolIds([]);setPickSet(null);setUntilFace(null);
+           setVarDraft(null);setParamDraft(null);setRepick(null);setRememberedPlane(null);setFirstVertex(undefined);
+           setEditTool(null);setConstrainMode(false);setFreehand(false);setSuggestion(null);
+           setPlanePts([]);setEditGuide(undefined);resetXform();setSketchUndo([]);setStrokeId(null);
+         }
+         if(next.restore){
+           setItems(next.restore.items);setDraft(next.restore.sketch);
+         }else if(next.opened&&created){
+           const entry=created;
+           setProjectId(entry.id);rename(entry.name);
+           const opened=next.opened.items??emptyItems();setItems(opened);
+           const sk=next.opened.sketch??emptyDraft();setDraft(sk);
          }else{
            if(next.switchTo){setProjectId(next.switchTo.id);rename(next.switchTo.name);await library.setActive(next.switchTo.id);setItems(await library.loadItems(next.switchTo.id));setDraft(await library.loadSketch(next.switchTo.id));setSketchUndo([]);setStrokeId(null)}
-           if(next.save&&next.projectId)await library.saveSteps(next.projectId,next.steps);
+           if(next.formulaItems)setItems(next.formulaItems);
          }
-         statusTo('Đã lưu bản CAD trên máy');lock(false);
-         if(owner)post({type:'thumbnail',token:owner});
+         statusTo(next.restore?'Đã khôi phục phiên bản':'Đã lưu bản CAD trên máy');lock(false);
+
          if(next.opened)finishOpen(next.opened,list);
          break;
        }
        case 'cadLost':case 'error':error(m.message,true);break;
        case 'cadError':
+         if(repick){endCapture();setRepick(null)}
+         if(recovering.current){error(m.message,true);break}
          if(initial){
            const target=pending.current?.switchTo;
            pending.current=null;lock(false);fail(true);statusTo(m.message);
            Alert.alert('Không thể mở bản CAD',m.message,[{text:'Đóng',onPress:close},{text:'Thư viện dự án',onPress:()=>{fail(false);void showLibrary()}},{text:'Mở bản trống',onPress:async()=>{
              if(target)await library.backupRaw(target.id);
-             fail(false);build([],[],true,target?{switchTo:target}:{});
+             fail(false);build([],'edit',true,target?{switchTo:target}:{});
            }}]);
-         }else if(m.lost&&typeof m.stepId==='string'&&pending.current&&!pending.current.opened&&!pending.current.switchTo){
+         }else if(m.lost&&typeof m.stepId==='string'&&pending.current&&!pending.current.restore&&!pending.current.rollback&&!pending.current.opened&&!pending.current.switchTo){
            // Mất tham chiếu: dừng lịch sử ngay trước bước lỗi để người dùng chạm lại đúng cạnh hoặc mặt.
-           const attempted=pending.current.steps,k=attempted.findIndex(x=>x.id===m.stepId),st=attempted[k];
+           const attempt=pending.current,attempted=attempt.steps,k=attempted.findIndex(x=>x.id===m.stepId),st=attempted[k];
            if(!st||k<=0){error(m.message);break}
            pending.current=null;transfer.current=null;lock(false);statusTo(m.message);fail(false);
            Alert.alert('Mất tham chiếu',m.message+' Mô hình hiện tại được giữ nguyên cho tới khi chọn lại.',[{text:'Để sau'},{text:'Chọn lại',onPress:()=>{
-             setRepick({stepId:st.id,name:st.name});setTab(-1);
+             setRepick({attempt,at:k,slot:m.slot??0,name:st.name});setTab(-1);setBoxMode(false);lock(true);
              startCapture(st.type==='fillet'||st.type==='chamfer'?'repickEdge':'repickFace');
-             build(setStop(attempted,k-1));
+             post({type:'cadBuild',steps:attempted.slice(0,k),previewReference:true});
            }}]);
          }else error(pending.current?.opened||pending.current?.switchTo?m.message+' Dự án đang mở vẫn được giữ nguyên.':m.message);
          break;
-       case 'thumbnail':if(typeof m.token==='string'&&typeof m.data==='string')library.saveThumbnail(m.token,m.data).catch(()=>{});break;
+       case 'thumbnail':
+         if(typeof m.token==='string'&&typeof m.data==='string'){
+           library.saveThumbnail(m.token,m.data).then(()=>setThumbs(old=>({...old,[m.token]:m.data}))).catch(()=>{});
+         }
+         break;
        case 'cadPushValue':if(Number.isFinite(m.distance))setValues(v=>({...v,push:String(m.distance)}));break;
        case 'cadGizmo':{
          const t=m.translation,r=m.rotationDeg;
@@ -248,13 +325,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          }break;
        }
      }
-   }catch{if(alive.current)error(initial?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial)}
+   }catch{if(alive.current&&generation===epoch.current)error(initial||recovering.current?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial||recovering.current)}
  }
  function btn(label:string,action:()=>void,active=false,disabled=false){
    return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={({pressed})=>[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45},pressed&&{opacity:.65}]}><Text style={[s.text,active&&{color:'#fff',fontWeight:'700'}]}>{label}</Text></Pressable>
  }
  function inputs(...names:Field[]){return <View style={s.row}>{names.map(n=><View key={n} style={{flexGrow:1,minWidth:65}}>
-   <Pressable onPress={()=>{if(!['angle','turn','scale','count'].includes(n))setPad(n)}}><Text style={s.small}>{labels[n]}</Text></Pressable>
+   <Pressable onPress={()=>{if(!['angle','turn','arcAngle','scale','count'].includes(n))setPad(n)}}><Text style={s.small}>{labels[n]}</Text></Pressable>
    <TextInput accessibilityLabel={labels[n]} style={s.input} value={values[n]} keyboardType="numbers-and-punctuation" onChangeText={v=>setValues({...values,[n]:v})} selectTextOnFocus/>
  </View>)}</View>}
  const num=(k:Field)=>values[k].trim()?Number(values[k].replace(',','.')):NaN;
@@ -268,7 +345,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [axis2,setAxis2]=useState(1);
  const [capture,setCapture]=useState<null|'pivot'|'from'|'to'|'edge'|'mirror'|'alignFrom'|'alignTo'|'repickEdge'|'repickFace'>(null);
  // Bước mất tham chiếu đang chờ chọn lại cạnh hoặc mặt (mô hình đang dừng ngay trước bước đó).
- const [repick,setRepick]=useState<{stepId:string;name:string}|null>(null);
+ const [repick,setRepick]=useState<{attempt:Change;at:number;slot:number;name:string}|null>(null);
+ function cancelRepair(){
+   endCapture();setRepick(null);build(steps,'edit',false,{rollback:true});
+ }
  // Xoay quanh cạnh và căn hai mặt: trục và hai mặt đã chạm.
  const [edgeAxis,setEdgeAxis]=useState<{origin:Vec3;direction:Vec3}|null>(null);
  const [alignFaces,setAlignFaces]=useState<{from?:PlaneFrame;to?:PlaneFrame;flip:boolean}>({flip:false});
@@ -276,6 +356,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [fromPoint,setFromPoint]=useState<Vec3|null>(null);
  const axisRotation:AxisRotation|undefined=alignXf?.axisRotation??(edgeAxis&&num('eang')?{...edgeAxis,deg:num('eang')}:undefined);
  const xform:Xform={translation:xyz,rotationDeg:dir.map(v=>v*num('angle')) as Vec3,pivot,scale:axesScale?1:num('scale'),...(axesScale?{scaleAxes:[num('sx'),num('sy'),num('sz')] as Vec3}:{}),...(axisRotation?{axisRotation}:{})};
+ const targetsLocked=targets.some(id=>isLocked(items,id));
  const xformValid=[...xform.translation,...xform.rotationDeg,...xform.pivot,xform.scale,...(xform.scaleAxes??[])].every(Number.isFinite)&&xform.scale>0&&(xform.scaleAxes??[1]).every(v=>v>0);
  function centerPivot(){const c=boundsCenter(bodies.filter(b=>targets.includes(b.bodyId)).map(b=>b.boundingBox as {min:Vec3;max:Vec3}));setValues(v=>({...v,cx:String(Number(c[0].toFixed(4))),cy:String(Number(c[1].toFixed(4))),cz:String(Number(c[2].toFixed(4)))}))}
  function resetXform(){setValues(v=>({...v,x:'0',y:'0',z:'0',angle:'0',scale:'1',sx:'1',sy:'1',sz:'1'}));setCapture(null);setFromPoint(null);setEdgeAxis(null);setAlignFaces({flip:false});setAlignXf(null)}
@@ -292,9 +373,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const targetKey=targets.join('|');
  useEffect(()=>{if(targets.length)centerPivot()},[targetKey,tab===3]);
  // Gửi xem trước mỗi khi giá trị đổi; rời bảng biến đổi thì trả khối về chỗ cũ.
- useEffect(()=>{post({type:'cadPreview',ids:tab===3&&xformValid?targets:[],xform:tab===3&&xformValid?xform:null,gizmo:tab===3})},[tab,targetKey,JSON.stringify(xform),xformValid,bodies]);
+ useEffect(()=>{post({type:'cadPreview',ids:tab===3&&xformValid&&!targetsLocked?targets:[],xform:tab===3&&xformValid&&!targetsLocked?xform:null,gizmo:tab===3&&!targetsLocked})},[tab,targetKey,JSON.stringify(xform),xformValid,bodies]);
  // Kéo mặt phẳng đang chọn bằng mũi tên theo pháp tuyến.
- const pushable=tab===2&&!!pick?.plane&&pick.face>=0&&!!current;
+ const pushable=tab===2&&!isLocked(items,selected)&&!!pick?.plane&&pick.face>=0&&!!current;
  useEffect(()=>{post({type:'cadPush',bodyId:pick?.bodyId,face:pick?.face??-1,distance:num('push'),show:pushable&&Number.isFinite(num('push'))})},[pushable,pick?.bodyId,pick?.face,values.push,bodies]);
  // Chọn điểm trong vùng vẽ cho tâm xoay hoặc di chuyển điểm đến điểm: tạm lọc chọn theo điểm.
  const filterBefore=useRef<PickFilter>('all');
@@ -309,7 +390,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  function updateItems(next:ItemState){
    setItems(next);
-   if(projectId)library.saveItems(projectId,next).catch(()=>Alert.alert('Không lưu được thiết lập vật thể'));
+   if(projectId)library.saveItems(projectId,next).catch(()=>{setItems(current=>current===next?items:current);Alert.alert('Không lưu được thiết lập vật thể')});
  }
  function itemsTask(change:(s:ItemState)=>ItemState){try{updateItems(change(items))}catch(e){Alert.alert('My3D',e instanceof Error?e.message:'')}}
  function appendAll(list:Step[]){
@@ -369,6 +450,33 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  // Mặt phẳng phác thảo: mặt nhớ để dựng mặt giữa, các điểm nhập để dựng mặt qua ba điểm.
  const [rememberedPlane,setRememberedPlane]=useState<PlaneFrame|null>(null);
  const [planePts,setPlanePts]=useState<[number,number,number][]>([]);
+ const [projectId,setProjectId]=useState<string|null>(null);
+ const guides=items.constructs??[];
+ const [guideFocus,setGuideFocus]=useState<string|null>(null);
+ const [sketchFocus,setSketchFocus]=useState<string|null>(null);
+ const [itemKind,setItemKind]=useState<'all'|'body'|'sketch'|'axis'|'plane'>('all');
+ const bodiesVisible=itemKind==='all'||itemKind==='body';
+ useEffect(()=>{if(tab!==1)setSketchFocus(null)},[tab]);
+ useEffect(()=>{if(selected||pick)setGuideFocus(null)},[selected,pick]);
+ const [firstVertex,setFirstVertex]=useState<V3>();
+ const [editGuide,setEditGuide]=useState<{id:string;name:string}>();
+ useEffect(()=>{post({type:'cadGuides',items:items.constructs??[],focus:guideFocus})},[items.constructs,rawBodies,guideFocus]);
+ // Chụp sau khi vùng vẽ đã nhận trạng thái ẩn và hình phụ đúng dự án.
+ // Bỏ qua cô lập tạm thời và hủy yêu cầu cũ khi dựng tiếp hoặc đổi dự án.
+ useEffect(()=>{
+   if(!projectId||busy||initial||lost||isolated)return;
+   const timer=setTimeout(()=>post({type:'thumbnail',token:projectId}),160);
+   return ()=>clearTimeout(timer);
+ },[projectId,busy,initial,lost,isolated,rawBodies,items]);
+ useEffect(()=>{setRememberedPlane(null);setFirstVertex(undefined);setPlanePts([]);setEditGuide(undefined);setEdgeAxis(null)},[projectId]);
+ function makeGuide(create:()=>Parameters<typeof addConstruct>[1]){
+   try{
+     const next=addConstruct(guides,create(),'p'+Date.now());
+     updateItems({...items,constructs:next});
+     statusTo('Đã thêm '+next[next.length-1].name+' vào danh sách vật thể');
+     return true;
+   }catch(e){Alert.alert('Không thể dựng',e instanceof Error?e.message:'Kiểm tra lựa chọn.');return false}
+ }
  function setSketchPlane(plane:PlaneFrame|undefined,open=false){
    if(updateDraft(d=>{const {plane:_cu,...rest}=d;return plane?{...rest,plane}:rest})&&open){setTab(1);setPoints([])}
  }
@@ -386,6 +494,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const chosenRegions=regions.filter(r=>pickedRegions.includes(r.key));
  const [bothSides,setBothSides]=useState(false);
  const freshId=(tag:string)=>(i:number|string)=>tag+Date.now().toString(36)+'_'+i;
+ function toggleSketchTool(tool:'trim'|'extend'|'region'){
+   setEditTool(editTool===tool?null:tool);
+   setConstrainMode(false);setFreehand(false);setSuggestion(null);setPoints([]);setStrokeId(null);
+ }
  function tapEdit(at:Point,radius:number){
    if(editTool==='region'){const r=regionAt(regions,at);if(r)setPickedRegions(k=>k.includes(r.key)?k.filter(x=>x!==r.key):[...k,r.key]);return}
    updateDraft(d=>editTool==='trim'?trimAt(d,at,radius,freshId('c')):extendAt(d,at,radius));
@@ -407,15 +519,25 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [untilFace,setUntilFace]=useState<{bodyId:string;index:number;ref?:TopoSig;label:string}|null>(null);
  // Bộ chọn nhiều cạnh hoặc mặt trên cùng một khối cho bo, vát, khoét vỏ.
  const [pickSet,setPickSet]=useState<{bodyId:string;kind:'edge'|'face';items:{index:number;ref?:TopoSig}[]}|null>(null);
+ useEffect(()=>{post({type:'cadSelect',id:selected,pick,hidden,ids:many,set:pickSet?{bodyId:pickSet.bodyId,kind:pickSet.kind,indices:pickSet.items.map(x=>x.index)}:null})},[selected,pick,bodies,hidden,many,pickSet]);
+ // Bo bán kính thay đổi, mặt trung hòa của độ dốc và lỗ xuyên hết.
+ const [fillet2,setFillet2]=useState(false),[holeThrough,setHoleThrough]=useState(false);
+ const [neutral,setNeutral]=useState<{bodyId:string;index:number;ref?:TopoSig}|null>(null);
+ // Chạm mặt phẳng thì tâm lỗ nhận đúng chỗ chạm, sau đó vẫn sửa số được.
+ useEffect(()=>{
+   if(!pick?.plane||!pick.at)return;
+   const [u,v]=toLocal(pick.plane,pick.at).map(n=>String(Math.round(n*100)/100));
+   setValues(old=>({...old,hx:u,hy:v}));
+ },[pick]);
  const [chamfer2,setChamfer2]=useState(false),[outward,setOutward]=useState(false);
  const [toolIds,setToolIds]=useState<string[]>([]),[keepOrig,setKeepOrig]=useState(false);
  const [mode,setMode]=useState<'new'|'union'|'subtract'|'intersect'>('new');
- const closedKind=!['line','polyline','arc3','arcCenter'].includes(kind);
+ const closedKind=isClosedKind(kind);
  // Tham số của nét đang vẽ lấy từ ô nhập: số cạnh, góc quét, bề rộng rãnh.
- const strokeParams:StrokeParams|undefined=kind==='regular'?{sides:num('count')}:kind==='arcCenter'?{sweepDeg:num('turn')}:kind==='slot'?{width:num('slotw')}:undefined;
+ const strokeParams:StrokeParams|undefined=kind==='regular'?{sides:num('count')}:kind==='arcCenter'?{sweepDeg:num('arcAngle')}:kind==='slot'?{width:num('slotw')}:undefined;
  // Nét kín đang chọn được dùng làm biên dạng; nếu không, dùng hình đang vẽ.
  const outline:Outline|null=(stroke&&profileOf(stroke))||(closedKind&&isComplete(kind,points)?(()=>{try{return profileOf({id:'tam',kind,points,params:strokeParams})}catch{return null}})():closedKind&&(kind==='polygon')?{kind:'polygon',points}:null);
- const sweepPath=(stroke&&pathOf(stroke))||path;
+ const sweepPath=path;
  const activePoints=drawingPath?path:points;
  const pair:Point=[num('px'),num(drawingPath||op==='revolve'?'pz':'py')];
  const full=activePoints.length>=(drawingPath?64:maxPoints(kind));
@@ -448,9 +570,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    else append({...args,type:op,kind:outline.kind,points:outline.points,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym&&extrudeEnd==='distance',...(draft.plane?{plane:draft.plane}:{}),...(op==='extrude'?endOptions():{})});
  }
  function endOptions(){
+   const taper=num('taper')&&!sym?{taper:num('taper')}:{};
+   if(extrudeEnd==='distance')return taper;
    if(extrudeEnd==='two')return {second:Math.max(0,num('h2'))};
    if(extrudeEnd==='through')return {through:true};
-   if(extrudeEnd==='until'&&untilFace)return {until:{bodyId:untilFace.bodyId,index:untilFace.index,...(untilFace.ref?{ref:untilFace.ref}:{})}};
+   if(extrudeEnd==='until'&&untilFace)return {...taper,until:{bodyId:untilFace.bodyId,index:untilFace.index,...(untilFace.ref?{ref:untilFace.ref}:{})}};
    return {};
  }
  function projectDrawing(id?:string){
@@ -494,7 +618,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      if(!opened.ok)return Alert.alert('Không mở được tệp',opened.error+' Bản CAD đang mở vẫn được giữ nguyên.');
      const doc=opened.document;
      Alert.alert('Mở “'+doc.name+'”?',(opened.kind==='basic'?'Tệp cơ bản sẽ được chuyển thành ':'')+doc.steps.length+' bước CAD trong một dự án mới. Dự án hiện tại giữ nguyên.',[{text:'Hủy'},{text:'Mở thành dự án mới',onPress:()=>{
-       setLibrary(undefined);build(doc.steps,[],false,{opened:{name:doc.name,kind:opened.kind,expected:doc.bodies,items:doc.items,sketch:doc.sketch}});
+       setLibrary(undefined);build(doc.steps,'edit',false,{opened:{name:doc.name,kind:opened.kind,expected:doc.bodies,items:doc.items,sketch:doc.sketch}});
      }}]);
    }catch{Alert.alert('Không mở được tệp','Không đọc được tệp đã chọn. Bản CAD đang mở vẫn được giữ nguyên.')}
  }
@@ -504,7 +628,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    Alert.alert(issues.length?'Đã mở, có khác biệt':'Đã mở tệp',issues.length?issues.slice(0,4).join('\n'):opened.expected?'Dựng lại khớp '+list.length+' khối với bản đã lưu.':'Đã dựng '+list.length+' khối.');
  }
  // Thư viện dự án: mỗi thao tác đọc lại danh sách để hiển thị đúng trạng thái đã lưu.
- const [projectId,setProjectId]=useState<string|null>(null);
+
  const [libraryEntries,setLibrary]=useState<ProjectEntry[]>();
  const [trashEntries,setTrash]=useState<ProjectEntry[]>([]);
  const [folders,setFolders]=useState<FolderEntry[]>([]);
@@ -523,7 +647,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    try{
      const entry=await library.get(id);if(!entry)throw Error('Không tìm thấy dự án.');
      const list=await library.loadSteps(id);
-     setLibrary(undefined);setTab(-1);build(list,[],false,{switchTo:entry});
+     setLibrary(undefined);setTab(-1);build(list,'edit',false,{switchTo:entry});
    }catch(e){Alert.alert('Không mở được dự án',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.')}
  }
  // Phiên bản: tự tạo khi lưu cách nhau từ 10 phút, hoặc lưu ngay theo yêu cầu.
@@ -536,20 +660,36 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  function restoreVersion(v:VersionEntry){
    const id=projectId;if(!id)return;
-   Alert.alert('Khôi phục phiên bản?','Trạng thái hiện tại được giữ thành một phiên bản mới trước khi thay, nên có thể quay lại.',[{text:'Hủy'},{text:'Khôi phục',onPress:async()=>{
-     try{const list=await library.loadVersion(id,v.id);await library.snapshot(id,'Trước khi khôi phục');build(list,[],true)}
-     catch(e){Alert.alert('Không khôi phục được phiên bản',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.')}
+   const note=v.full?'Khôi phục cả vật thể, biến, hình phụ và phác thảo.':'Bản cũ chỉ có các bước CAD. Các thiết lập vật thể, biến, hình phụ và phác thảo sẽ được đặt lại.';
+   Alert.alert('Khôi phục phiên bản?',note+' My3D giữ bản hiện tại để bạn có thể quay lại.',[{text:'Hủy'},{text:'Khôi phục',onPress:async()=>{
+     lock(true);
+     try{
+       const data=await library.readVersion(id,v.id);
+       build(data.steps,'edit',false,{restore:data});
+     }catch(e){lock(false);Alert.alert('Không khôi phục được phiên bản',(e instanceof Error?e.message:'')+' Dự án đang mở vẫn được giữ nguyên.',[{text:'Đóng'}])}
    }}]);
  }
  async function newProject(steps:Step[]=[]){
    try{
      const entry=await library.create('Dự án mới '+((await library.list()).length+1),steps,false);
-     setLibrary(undefined);setTab(-1);build(steps,[],false,{switchTo:entry});
+     setLibrary(undefined);setTab(-1);build(steps,'edit',false,{switchTo:entry});
    }catch(e){Alert.alert('Không tạo được dự án',e instanceof Error?e.message:'')}
  }
 
  const [query,setQuery]=useState('');
- const filtered=React.useMemo(()=>filterBodies(bodies,items,query),[bodies,items,query]);
+ const filtered=React.useMemo(()=>filterBodies(rawBodies,items,query).map(b=>({...b,name:displayName(items,b)})),[rawBodies,items,query]);
+ const search=normalizeSearch(query);
+ const visibleGuides=guides.filter(g=>(itemKind==='all'||itemKind===g.kind)&&normalizeSearch(g.name).includes(search));
+ const visibleStrokes=draft.strokes.map((st,i)=>({st,label:(i+1)+' · '+STROKE_LABELS[st.kind]+(st.construction?' (dựng phụ)':'')}))
+   .filter(row=>(itemKind==='all'||itemKind==='sketch')&&normalizeSearch(row.label).includes(search));
+ const matchCount=(bodiesVisible?filtered.length:0)+visibleGuides.length+visibleStrokes.length;
+ function locateGuide(id:string){
+   const next=hideGuide(guides,id,false);
+   if(guides.find(g=>g.id===id)?.hidden)updateItems({...items,constructs:next});
+   setPick(undefined);select('');setMany([]);setGuideFocus(id);setTab(-1);
+   post({type:'cadGuides',items:next,focus:id});
+   post({type:'view',view:'iso',guide:id});
+ }
  const [renaming,setRenaming]=useState<string|null>(null);
  const [nameDraft,setNameDraft]=useState('');
  const [grid,toggleGrid]=useState(true);
@@ -565,6 +705,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  }
  useEffect(()=>{
    const sub=BackHandler.addEventListener('hardwareBackPress',()=>{
+     if(repick){if(!busy)cancelRepair();return true}
      if(menu){setMenu(null);return true}
      if(bare){setBare(false);return true}
      if(tab>=0){setTab(-1);return true}
@@ -572,7 +713,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      return false;
    });
    return ()=>sub.remove();
- },[tab,selected,menu,bare]);
+ },[tab,selected,menu,bare,repick,busy]);
  function action(icon:IconName,label:string,run:()=>void,active=false,disabled=false,caption=false){
    return <Pressable key={icon} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected:active,disabled}} disabled={disabled}
      onPress={run} style={({pressed})=>[s.action,caption&&s.caption,active&&s.chosen,pressed&&s.pressed,disabled&&{opacity:.3}]}>
@@ -586,15 +727,16 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const fitSelected=()=>post({type:'view',view:'keep',ids:focusIds});
  const saveView=()=>{viewToken.current='t'+Date.now();post({type:'cameraGet',token:viewToken.current})};
  function removeBodies(ids:string[]){
-   const free=ids.filter(id=>!isLocked(items,id)&&bodies.some(b=>b.bodyId===id));
+   const free=ids.filter(id=>bodies.some(b=>b.bodyId===id));
    if(!free.length)return;
    appendAll(free.map((id,i)=>({id:'d'+Date.now()+'-'+i,type:'delete' as const,bodyId:id,name:'Xóa '+(bodies.find(b=>b.bodyId===id)?.name??'khối')})));
    setMany([]);
  }
  function runShortcut(a:Shortcut){
    if(busy||lost||libraryEntries!==undefined)return;
-   if(a==='undo'){if(steps.length&&!sketch)undo();return}
-   if(a==='redo'){if(future.length&&!sketch)redo();return}
+   if(repick){if(a==='cancel')cancelRepair();return}
+   if(a==='undo'){if(edits.past.length&&!sketch)undo();return}
+   if(a==='redo'){if(edits.future.length&&!sketch)redo();return}
    if(a==='toggleUi'){setBare(b=>!b);return}
    if(a==='fitAll'){post({type:'view',view:'keep'});return}
    if(a==='fit'){fitSelected();return}
@@ -607,14 +749,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(many.length){setMany([]);return}
    if(selected){select('');setPick(undefined)}
  }
- // Có điểm dừng thì hoàn tác và làm lại tại điểm dừng, không đụng các bước phía sau.
- const stopAt=steps.findIndex(f=>f.stop);
- const undo=()=>{
-   if(stopAt<0)return build(steps.slice(0,-1),[...future,steps.at(-1)!]);
-   const removed={...steps[stopAt],stop:undefined} as Step;delete removed.stop;
-   build(setStop(steps.filter((_,i)=>i!==stopAt),stopAt-1>=0?stopAt-1:null),[...future,removed]);
- };
- const redo=()=>build(insertAtStop(steps,future.at(-1)!),future.slice(0,-1));
+ // Hoàn tác theo thay đổi đã lưu thành công, kể cả khi sửa bước nằm giữa lịch sử.
+ function replayEdit(direction:'undo'|'redo'){
+   const state=(direction==='undo'?edits.past:edits.future).at(-1);
+   if(!state||busy||lost)return;
+   const formulaItems=state.variables===items.variables?undefined:{...items,variables:state.variables};
+   build(state.steps,direction,true,{formulaItems});
+ }
+ const undo=()=>replayEdit('undo'),redo=()=>replayEdit('redo');
  // Lịch sử: bước đang chọn để sửa, giá trị đang nhập, lọc theo vật thể.
  const [stepSel,setStepSel]=useState<string|null>(null);
  const [paramDraft,setParamDraft]=useState<Record<string,string>|null>(null);
@@ -633,8 +775,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    const applied=applyFormulas(steps,r.values);
    const failed=Object.entries(applied.errors)[0];
    if(failed)return Alert.alert('Công thức không tính được',(steps.find(x=>x.id===failed[0])?.name??'')+': '+failed[1]);
-   itemsTask(st=>({...st,variables:next.length?next:undefined}));
-   if(applied.changed)build(applied.steps);
+   const formulaItems={...items,variables:next.length?next:undefined};
+   build(applied.steps,'edit',true,{formulaItems});
+
    setVarDraft(null);
  }
  function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
@@ -647,16 +790,20 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  useEffect(()=>{post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor})},[prefs.theme]);
  useEffect(()=>{post({type:'cadLabels',enabled:prefs.dims})},[prefs.dims]);
  return <InkContext.Provider value={pal.icon}><View style={{flex:1,backgroundColor:pal.canvas}}>
- <WebView<object> ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={()=>error('Đồ họa đã dừng. Hãy mở lại chế độ CAD.',true)}/>
- {sketch&&<SketchPad points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
-   onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
-   onMove={movePointConstrained} constrain={constrainMode?{picked,onPick:pickElement}:undefined}
+ <WebView<object> key={generation} ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={restartViewport}/>
+ {sketch&&<SketchPad focusId={sketchFocus} points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
+   onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='arcCenter')setValues(v=>({...v,arcAngle:String(st.params?.sweepDeg??90)}));if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
+   onMove={movePointConstrained} constrain={!drawingPath&&constrainMode?{picked,onPick:pickElement}:undefined}
    onFreehand={freehand&&!drawingPath?raw=>{const rec=recognize(raw);if(rec)setSuggestion({rec,raw})}:undefined}
    highlight={editTool==='region'||chosenRegions.length?chosenRegions.flatMap(r=>[r.outer,...(r.holes??[])]):undefined}
-   tapTool={editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
+   tapTool={!drawingPath&&editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
  {bare&&<Pressable accessibilityRole="button" accessibilityLabel="Hiện giao diện" onPress={()=>setBare(false)} style={[s.float,s.horizontal,{position:'absolute',top:14,[side.extra]:14,paddingHorizontal:12,paddingVertical:8,opacity:.82}]}>
    <Icon name="fit" size={18} color={blue}/><Text style={[s.text,{marginLeft:6}]}>Hiện giao diện</Text></Pressable>}
- {!bare&&<>
+ {repick&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,maxWidth:width-40}]}>
+   <Text style={[s.text,{paddingHorizontal:6,flexShrink:1}]}>{'Chọn lại '+(capture==='repickFace'?'mặt':'cạnh')+' thứ '+(repick.slot+1)+' cho bước “'+repick.name+'”.'}</Text>
+   {btn('Hủy',cancelRepair)}
+ </View>}
+ {!bare&&!repick&&<>
  <View pointerEvents="box-none" style={s.top}>
    <View style={[s.float,s.horizontal,{maxWidth:width*.4}]}>
      <Pressable accessibilityRole="button" accessibilityLabel="Dự án" onPress={()=>open(6)} style={s.project}>
@@ -667,8 +814,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      </Pressable>
    </View>
    <View style={[s.float,s.horizontal]}>
-     {action('undo','Hoàn tác',undo,false,busy||lost||!steps.length)}
-     {action('redo','Làm lại',redo,false,busy||lost||!future.length)}
+     {action('undo','Hoàn tác',undo,false,busy||lost||!edits.past.length)}
+     {action('redo','Làm lại',redo,false,busy||lost||!edits.future.length)}
    </View>
    <View style={{flex:1}}/>
    {sketch?<Pressable style={s.primary} onPress={()=>setTab(-1)}><Icon name="check" color="white"/><Text style={s.white}>Xong</Text></Pressable>:<>
@@ -692,10 +839,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    </>}
    {btn(boxMode?'Xong':'Chọn vùng',()=>setBoxMode(!boxMode),boxMode)}
  </View>}
- {repick&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,maxWidth:width-40}]}>
-   <Text style={[s.text,{paddingHorizontal:6,flexShrink:1}]}>{'Chạm '+(capture==='repickFace'?'mặt':'cạnh')+' mới cho bước "'+repick.name+'". Lịch sử đang dừng ngay trước bước này.'}</Text>
-   {btn('Để sau',()=>{endCapture();setRepick(null)})}
- </View>}
+
  {cut.enabled&&<View style={{position:'absolute',top:many.length||boxMode?128:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
  <View pointerEvents="box-none" style={{position:'absolute',[side.tools]:12,top:74,bottom:80,justifyContent:'center'}}>
    <View style={[s.float,{maxHeight:'100%',padding:4}]}>
@@ -771,6 +915,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {op==='sweep'&&<View style={s.row}>{btn('1. Mặt cắt',()=>drawPath(false),!drawingPath)}{btn('2. Đường dẫn',()=>drawPath(true),drawingPath,!valid)}</View>}
  {!drawingPath&&<View style={s.row}>{(['line','polyline','arc3','arcCenter','spline','bezier','polygon','rectangle','rectCenter','rect3','regular','circle','ellipse','slot'] as const).map(k=><View key={k}>{btn(STROKE_LABELS[k],()=>{setEditTool(null);setFreehand(false);setConstrainMode(false);if(kind!==k){setKind(k);setPoints([])}},kind===k)}</View>)}</View>}
  <Text style={s.small}>{drawingPath?'Vẽ đường gấp khúc XZ từ gốc. Mặt cắt vuông góc đoạn đầu, nên đặt tâm tại (0, 0).':kind==='line'?'Chọn hai điểm. Đoạn thẳng được lưu ngay thành một nét.':kind==='polyline'?'Chọn các điểm rồi Lưu nét để kết thúc, không nối hai đầu.':kind==='circle'?'Chọn tâm và một điểm trên đường tròn.':kind==='ellipse'?'Chọn tâm và góc khung bao elip.':kind==='rectangle'?'Chọn hai góc đối diện.':kind==='spline'?'Chọn từ 2 đến 64 điểm đường cong đi qua rồi Lưu nét.':kind==='bezier'?'Chọn điểm đầu, hai tay nắm và điểm cuối. Kéo tay nắm để đổi độ cong.':'Chọn tối thiểu ba đỉnh trên lưới.'}</Text>
+ {drawingPath&&draft.strokes.map((st,i)=>{
+   const route=pathOf(st);
+   if(!route||route.length>64)return null;
+   return <View key={st.id}>{btn('Dùng nét '+(i+1)+' · '+STROKE_LABELS[st.kind]+' làm đường dẫn',()=>setPath(route.map(([x,z])=>[x,z])))}</View>;
+ })}
  {drawingPath||op==='revolve'?inputs('px','pz'):inputs('px','py')}
  <View style={s.row}>
  {btn('Thêm điểm',()=>addPoint(pair),false,!pair.every(Number.isFinite)||full)}
@@ -779,7 +928,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </View>
  {!!activePoints.length&&<Text style={s.small}>{activePoints.slice(-5).map(p=>'('+p.map(fmt).join(', ')+')').join(' → ')}</Text>}
  {!drawingPath&&kind==='regular'&&inputs('count')}
- {!drawingPath&&kind==='arcCenter'&&<>{inputs('turn')}<Text style={s.small}>Góc dương quay ngược chiều kim đồng hồ, góc âm quay theo chiều kim đồng hồ.</Text></>}
+ {!drawingPath&&kind==='arcCenter'&&<>{inputs('arcRadius','arcAngle')}
+ <Text style={s.small}>Nhập tọa độ tâm ở trên hoặc chạm một điểm làm tâm. Cung theo bán kính bắt đầu về phía X dương.</Text>
+ {btn('Tạo cung theo bán kính',()=>{
+   try{commitStroke(arcByRadius(points[0]??pair,num('arcRadius')),'arcCenter')}
+   catch(e){Alert.alert('Cung theo tâm',e instanceof Error?e.message:'Bán kính không hợp lệ.')}
+ },false,points.length>1)}
+ <Text style={s.small}>Góc dương quay ngược chiều kim đồng hồ, góc âm quay theo chiều kim đồng hồ.</Text></>}
  {!drawingPath&&kind==='slot'&&inputs('slotw')}
  {!drawingPath&&kind!=='line'&&!freehand&&btn('Lưu nét vào phác thảo',()=>commitStroke(),false,!isComplete(kind,points))}
  {!drawingPath&&btn(freehand?'Đang vẽ tay':'Vẽ tay và nhận dạng',()=>{setFreehand(!freehand);setSuggestion(null);setEditTool(null);setConstrainMode(false);setPoints([])},freehand)}
@@ -788,11 +943,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {!drawingPath&&<>
  <Text style={s.title}>Các nét đã lưu ({draft.strokes.length})</Text>
  {!draft.strokes.length&&<Text style={s.small}>Nét đã lưu được giữ khi đóng ứng dụng và sửa được từng nét.</Text>}
- {draft.strokes.map((st,i)=><View key={st.id}>{btn((i+1)+'. '+STROKE_LABELS[st.kind]+(st.construction?' (dựng phụ)':'')+' • '+fmt(strokeLength(st))+' mm',()=>{setStrokeId(st.id===strokeId?null:st.id);setPoints([]);if(st.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))},st.id===strokeId)}</View>)}
+ {draft.strokes.map((st,i)=><View key={st.id}>{btn((i+1)+'. '+STROKE_LABELS[st.kind]+(st.construction?' (dựng phụ)':'')+' • '+fmt(strokeLength(st))+' mm',()=>{setStrokeId(st.id===strokeId?null:st.id);setPoints([]);if(st.kind==='arcCenter')setValues(v=>({...v,arcAngle:String(st.params?.sweepDeg??90)}));if(st.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))},st.id===strokeId)}</View>)}
  {stroke&&<>
  <View style={s.row}>{btn(stroke.construction?'Bỏ dựng phụ':'Đặt làm dựng phụ',()=>updateDraft(d=>toggleConstruction(d,stroke.id)))}{btn('Xóa nét',()=>{updateDraft(d=>removeStroke(d,stroke.id));setStrokeId(null)})}</View>
  {stroke.kind==='regular'&&<>{inputs('count')}{btn('Đổi số cạnh',()=>updateDraft(d=>setRegularSides(d,stroke.id,num('count'))))}</>}
- {stroke.kind==='arcCenter'&&<>{inputs('turn')}{btn('Đổi góc quét',()=>updateDraft(d=>setArcSweep(d,stroke.id,num('turn'))))}</>}
+ {stroke.kind==='arcCenter'&&<>{inputs('arcAngle')}{btn('Đổi góc quét',()=>updateDraft(d=>setArcSweep(d,stroke.id,num('arcAngle'))))}</>}
  {stroke.kind==='slot'&&<>{inputs('slotw','len')}{btn('Đổi bề rộng và chiều dài',()=>updateDraft(d=>setSlot(d,stroke.id,num('slotw'),num('len'))))}</>}
  {stroke.kind==='line'&&<>{inputs('len')}{btn('Đổi chiều dài',()=>updateDraft(d=>setLineLength(d,stroke.id,num('len'))),false,!Number.isFinite(num('len')))}</>}
  <Text style={s.title}>Sửa nét</Text>
@@ -800,11 +955,12 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{btn('Tạo đường song song',()=>updateDraft(d=>offsetStroke(d,stroke.id,num('gap'),bothSides,freshId('o'))),false,!Number.isFinite(num('gap')))}{btn('Hai phía',()=>setBothSides(!bothSides),bothSides)}</View>
  <View style={s.row}>{btn('Đối xứng qua trục X',()=>mirrorSelected([[0,0],[1,0]]))}{btn('Đối xứng qua trục Y',()=>mirrorSelected([[0,0],[0,1]]))}
  {draft.strokes.filter(x=>x.kind==='line'&&x.id!==stroke.id).map(x=><View key={x.id}>{btn('Qua nét '+(draft.strokes.indexOf(x)+1),()=>mirrorSelected([x.points[0],x.points[1]]))}</View>)}</View>
+ <Text style={s.small}>Số lượng gồm cả nét gốc. Bước X và Y là độ dịch giữa hai bản liên tiếp.</Text>
  {inputs('copies','stepx','stepy')}
  {btn('Sao chép theo dãy',()=>updateDraft(d=>patternStrokes(d,[stroke.id],num('copies'),num('stepx'),num('stepy'),(k,i)=>'d'+Date.now().toString(36)+'_'+k+'_'+i)))}
- <Text style={s.small}>{profileOf(stroke)?'Nét kín này được dùng làm biên dạng khi đùn, quay hoặc lưu mặt cắt.':pathOf(stroke)?'Nét mở này được dùng làm đường dẫn khi quét.':'Nét dựng phụ không tạo vùng đùn.'} Kéo chấm tròn trên lưới để sửa.</Text>
+ <Text style={s.small}>{profileOf(stroke)?'Nét kín này được dùng làm biên dạng khi đùn, quay hoặc lưu mặt cắt.':pathOf(stroke)?'Để dùng nét mở, chọn Quét, chọn mặt cắt rồi mở Đường dẫn (tối đa 64 điểm).':'Nét dựng phụ không tạo vùng đùn.'} Kéo chấm tròn trên lưới để sửa.</Text>
  </>}
- <View style={s.row}>{btn('Cắt đoạn thừa',()=>{setEditTool(editTool==='trim'?null:'trim');setConstrainMode(false);setPoints([])},editTool==='trim',!draft.strokes.length)}{btn('Kéo dài',()=>{setEditTool(editTool==='extend'?null:'extend');setConstrainMode(false);setPoints([])},editTool==='extend',!draft.strokes.length)}</View>
+ <View style={s.row}>{btn('Cắt đoạn thừa',()=>toggleSketchTool('trim'),editTool==='trim',!draft.strokes.length)}{btn('Kéo dài',()=>toggleSketchTool('extend'),editTool==='extend',!draft.strokes.length)}</View>
  <Text style={s.title}>Mặt phẳng phác thảo</Text>
  <Text style={s.small}>{planeLabel(draft.plane)}. Tọa độ nét tính trên mặt phẳng này.</Text>
  <View style={s.row}>{(['XY','XZ','YZ'] as const).map(n=><View key={n}>{btn(n,()=>setSketchPlane(n==='XY'?undefined:STANDARD[n]),planeLabel(draft.plane)==='Mặt phẳng '+n)}</View>)}</View>
@@ -817,11 +973,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {btn('Mặt phẳng qua ba điểm',()=>{try{setSketchPlane(planeThrough(planePts[0],planePts[1],planePts[2]));setPlanePts([])}catch(e){Alert.alert('Mặt phẳng',e instanceof Error?e.message:'')}},false,planePts.length<3)}
  {btn('Xóa điểm',()=>setPlanePts([]),false,!planePts.length)}</View>
  <Text style={s.title}>Vùng kín ({regions.length})</Text>
- <View style={s.row}>{btn(editTool==='region'?'Đang chọn vùng':'Chọn vùng kín',()=>{setEditTool(editTool==='region'?null:'region');setConstrainMode(false);setPoints([]);setStrokeId(null)},editTool==='region',!regions.length)}{btn('Chọn tất cả',()=>setPickedRegions(regions.map(r=>r.key)),false,!regions.length)}{btn('Bỏ chọn vùng',()=>setPickedRegions([]),false,!chosenRegions.length)}</View>
+ <View style={s.row}>{btn(editTool==='region'?'Đang chọn vùng':'Chọn vùng kín',()=>toggleSketchTool('region'),editTool==='region',!regions.length)}{btn('Chọn tất cả',()=>setPickedRegions(regions.map(r=>r.key)),false,!regions.length)}{btn('Bỏ chọn vùng',()=>setPickedRegions([]),false,!chosenRegions.length)}</View>
  <Text style={s.small}>{chosenRegions.length?'Đã chọn '+chosenRegions.length+' vùng, tổng '+fmt(chosenRegions.reduce((a,r)=>a+r.areaMm2,0))+' mm²'+(chosenRegions.some(r=>r.holes)?', có lỗ':'')+'. Đùn hoặc quay sẽ dùng các vùng này.':'Các nét kín và đoạn ghép thành vòng tạo vùng kín; vòng nằm trong vòng khác thành lỗ.'}</Text>
  <Text style={s.title}>Ràng buộc</Text>
  <Text style={s.small}>{analysis.status==='empty'?'Chưa có nét đoạn thẳng, gấp khúc, đa giác hoặc đường tròn để ràng buộc.':analysis.status==='full'?'Đủ ràng buộc: hình không còn bậc tự do.':'Thiếu ràng buộc: còn '+analysis.dof+' bậc tự do.'}{analysis.constraintCount?' '+analysis.constraintCount+' ràng buộc.':''}</Text>
- <View style={s.row}>{btn(constrainMode?'Đang chọn phần tử':'Chọn để ràng buộc',()=>{setConstrainMode(!constrainMode);setEditTool(null);setPicked([]);setPoints([])},constrainMode,analysis.status==='empty')}{btn('Tự thêm ngang/đứng',()=>setAutoAxis(!autoAxis),autoAxis)}</View>
+ <View style={s.row}>{btn(constrainMode?'Đang chọn phần tử':'Chọn để ràng buộc',()=>{setConstrainMode(!constrainMode);setFreehand(false);setSuggestion(null);setEditTool(null);setPicked([]);setPoints([])},constrainMode,analysis.status==='empty')}{btn('Tự thêm ngang/đứng',()=>setAutoAxis(!autoAxis),autoAxis)}</View>
  {constrainMode&&<>
  <Text style={s.small}>{picked.length?'Đã chọn: '+picked.map(e=>e.kind==='point'?'điểm':e.kind==='line'?'đoạn':'đường tròn').join(', '):'Chạm điểm, đoạn hoặc đường tròn trên lưới. Chọn tối đa ba phần tử.'}</Text>
  {!!choices.length&&<View style={s.row}>{choices.map(c=><View key={c.type}>{btn(CONSTRAINT_LABELS[c.type],()=>constrain(c))}</View>)}</View>}
@@ -838,10 +994,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {valid&&!drawingPath&&<Text style={s.text}>Diện tích   {fmt(valid.areaMm2)} mm²{valid.oval?'   •   '+(kind==='circle'?'R '+fmt(valid.oval.rx):fmt(valid.oval.rx)+' × '+fmt(valid.oval.ry))+' mm':''}</Text>}
  {op==='extrude'&&<>
    <View style={s.row}>{([['distance','Khoảng cách'],['two','Hai phía'],['through','Xuyên hết'],['until','Tới mặt']] as const).map(([k,l])=>btn(l,()=>setExtrudeEnd(k),extrudeEnd===k,k==='until'&&!untilFace))}</View>
-   {extrudeEnd==='distance'&&<>{inputs('h','level')}{btn(sym?'Đối xứng qua cao độ':'Đùn một phía',()=>setSym(!sym),sym)}</>}
+   {extrudeEnd==='distance'&&<>{inputs('h','level')}{btn(sym?'Đối xứng qua cao độ':'Đùn một phía',()=>setSym(!sym),sym)}{!sym&&inputs('taper')}</>}
    {extrudeEnd==='two'&&<>{inputs('h','h2','level')}<Text style={s.small}>Tổng chiều dày = khoảng đùn + khoảng phía ngược.</Text></>}
    {extrudeEnd==='through'&&<>{inputs('level')}<Text style={s.small}>Đùn hai phía vượt qua toàn bộ vật thể đích, nên lỗ vẫn xuyên hết khi vật thể dày lên. Hợp với chế độ Trừ.</Text></>}
-   {extrudeEnd==='until'&&<>{inputs('level')}<Text style={s.small}>{untilFace?'Đùn tới '+untilFace.label+'. Khi mặt đích dịch chuyển, khối đùn tự cập nhật.':'Chọn mặt đích trong mục Sửa: chạm một mặt phẳng rồi bấm Dùng làm mặt đích.'}</Text></>}
+   {extrudeEnd==='until'&&<>{inputs('level','taper')}<Text style={s.small}>{untilFace?'Đùn tới '+untilFace.label+'. Khi mặt đích dịch chuyển, khối đùn tự cập nhật.':'Chọn mặt đích trong mục Sửa: chạm một mặt phẳng rồi bấm Dùng làm mặt đích.'}</Text></>}
  </>}
  {op==='revolve'&&<><Text style={s.small}>Quay biên dạng XZ quanh trục Z. Vẽ về một phía của trục.</Text>{inputs('turn')}</>}
  {op==='loft'&&<>
@@ -863,6 +1019,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {pick?<><Text style={s.small}>Mặt sáng {fmt(pick.area??0)} mm² • Cạnh gần nhất màu cam {fmt(pick.length??0)} mm</Text>
  {inputs('value')}
  {chamfer2&&inputs('value2')}
+ {fillet2&&inputs('r2')}
  {(()=>{
    // Bộ chọn nhiều: dùng khi cùng khối và cùng loại (cạnh cho bo, vát; mặt cho khoét vỏ).
    const setFor=(kind:'edge'|'face')=>pickSet&&pickSet.bodyId===selected&&pickSet.kind===kind&&pickSet.items.length?pickSet.items:null;
@@ -878,6 +1035,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      <View style={s.row}>
        {btn('Thêm cạnh vào bộ chọn',()=>addToSet('edge'),false,pick.edge<0)}
        {btn('Thêm mặt vào bộ chọn',()=>addToSet('face'),false,pick.face<0)}
+       {btn('Chọn chuỗi tiếp tuyến',()=>post({type:'cadChain',bodyId:selected,edge:pick.edge}),false,pick.edge<0)}
        {pickSet&&btn('Bỏ bộ chọn',()=>setPickSet(null))}
      </View>
      {pickSet&&<Text style={s.small}>{'Bộ chọn: '+pickSet.items.length+' '+(pickSet.kind==='edge'?'cạnh':'mặt')+' của '+(bodies.find(b=>b.bodyId===pickSet.bodyId)?.name??'khối')+'. Bo, vát hoặc khoét vỏ sẽ áp lên cả bộ trong một bước.'}</Text>}
@@ -886,11 +1044,48 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
        const list=type==='offsetFace'?null:kind==='edge'?edges:faces;
        const single={index:kind==='edge'?pick.edge:pick.face,ref:sigOf(kind,pick)};
        const [first,...more]=list??[single];
-       return btn(name+(list&&list.length>1?' ('+list.length+')':''),()=>append({...base,type,name,bodyId:selected,index:first.index,value:num('value'),...(first.ref?{ref:first.ref}:{}),...(more.length?{more}:{}),...(type==='chamfer'&&chamfer2?{value2:num('value2')}:{}),...(type==='shell'&&outward?{outward:true}:{})}),false,first.index<0)
+       return btn(name+(list&&list.length>1?' ('+list.length+')':''),()=>append({...base,type,name,bodyId:selected,index:first.index,value:num('value'),...(first.ref?{ref:first.ref}:{}),...(more.length?{more}:{}),...(type==='chamfer'&&chamfer2?{value2:num('value2')}:type==='fillet'&&fillet2?{value2:num('r2')}:{}),...(type==='shell'&&outward?{outward:true}:{})}),false,first.index<0||(type==='fillet'&&fillet2&&more.length>0))
      })}</View>
-     <View style={s.row}>{btn('Vát hai khoảng',()=>setChamfer2(!chamfer2),chamfer2)}{btn('Khoét vỏ ra ngoài',()=>setOutward(!outward),outward)}</View>
+     <View style={s.row}>{btn('Bo bán kính thay đổi',()=>setFillet2(!fillet2),fillet2)}{btn('Vát hai khoảng',()=>setChamfer2(!chamfer2),chamfer2)}{btn('Khoét vỏ ra ngoài',()=>setOutward(!outward),outward)}</View>
+     {fillet2&&<Text style={s.small}>Bo bán kính thay đổi nhận một cạnh mỗi bước. Nếu đầu to và đầu nhỏ bị ngược, hãy đổi chỗ hai bán kính.</Text>}
+     {(()=>{
+       const single=pick.face>=0?[{index:pick.face,ref:sigOf('face',pick)}]:[],list=faces??single,[first,...more]=list;
+       const picksOf=()=>({index:first.index,...(first.ref?{ref:first.ref}:{}),...(more.length?{more}:{})});
+       const base1=neutral&&neutral.bodyId===selected?neutral:null;
+       return <>
+         <Text style={s.title}>Xóa mặt và tạo độ dốc</Text>
+         <Text style={s.small}>Chọn đủ các mặt của một lỗ, gờ, cạnh bo hoặc cạnh vát rồi bấm Xóa mặt để vá kín.</Text>
+         <View style={s.row}>{btn('Xóa mặt'+(list.length>1?' ('+list.length+')':''),()=>{append({...base,type:'removeFace',name:'Xóa mặt',bodyId:selected,...picksOf()})},false,!first)}
+         {btn(base1?'Đổi mặt trung hòa':'Dùng làm mặt trung hòa',()=>{const ref=sigOf('face',pick);setNeutral({bodyId:selected,index:pick.face,...(ref?{ref}:{})});statusTo('Đã chọn mặt trung hòa. Hãy chọn các mặt cần nghiêng.')},false,!pick.plane)}</View>
+         {base1&&<>{inputs('dang')}
+         <Text style={s.small}>Góc dương làm khối thu nhỏ dần khi rời mặt trung hòa, góc âm thì nở ra.</Text>
+         {btn('Tạo độ dốc'+(list.length>1?' ('+list.length+' mặt)':''),()=>{append({...base,type:'draft',name:'Tạo độ dốc',bodyId:selected,...picksOf(),value:num('dang'),neutral:{index:base1.index,...(base1.ref?{ref:base1.ref}:{})}})},true,!first||!num('dang')||list.some(x=>x.index===base1.index))}</>}
+         {pick.plane&&pick.face>=0&&<><Text style={s.title}>Tạo lỗ</Text>
+         <Text style={s.small}>Tâm lỗ nằm tại chỗ vừa chạm trên mặt. Sửa X, Y theo hệ trục của mặt để đặt chính xác.</Text>
+         {inputs('hx','hy')}{holeThrough?inputs('hd'):inputs('hd','hdepth')}
+         <View style={s.row}>{btn('Xuyên hết',()=>setHoleThrough(!holeThrough),holeThrough)}
+         {btn('Tạo lỗ',()=>{const ref=sigOf('face',pick);append({...base,type:'hole',name:'Lỗ Ø'+fmt(num('hd')),bodyId:selected,index:pick.face,...(ref?{ref}:{}),at:[num('hx'),num('hy')],diameter:num('hd'),value:holeThrough?10:num('hdepth'),...(holeThrough?{through:true}:{})})},true,![num('hx'),num('hy')].every(Number.isFinite)||!(num('hd')>0)||(!holeThrough&&!(num('hdepth')>0)))}</View></>}
+       </>;
+     })()}
    </>;
  })()}
+ <Text style={s.title}>Hình học dựng phụ</Text>
+ <View style={s.row}>
+ {pick.cylinder&&<>
+   {btn('Trục tâm hình trụ',()=>makeGuide(()=>({kind:'axis',axis:pick.cylinder!.axis})))}
+   {btn('Mặt phẳng tiếp tuyến',()=>makeGuide(()=>{const c=pick.cylinder!;return {kind:'plane',plane:tangentPlane(c.axis,c.radius,c.at)}}))}
+ </>}
+ {pick.edgePlane&&btn('Mặt vuông góc cạnh'+(pick.approximate?' (gần đúng)':''),()=>makeGuide(()=>({kind:'plane',plane:pick.edgePlane!})))}
+ {pick.point&&btn(firstVertex?'Dựng trục qua hai điểm':'Ghi nhớ điểm đầu trục',()=>{
+   if(!firstVertex)setFirstVertex(pick.point);
+   else if(makeGuide(()=>({kind:'axis',axis:axisThrough(firstVertex,pick.point!)})))setFirstVertex(undefined)
+ })}
+ {firstVertex&&btn('Bỏ điểm đầu',()=>setFirstVertex(undefined))}
+ {pick.plane&&btn('Lưu mặt phẳng phụ',()=>makeGuide(()=>({kind:'plane',plane:pick.plane!})))}
+ {pick.plane&&rememberedPlane&&btn('Trục giao hai mặt',()=>makeGuide(()=>({kind:'axis',axis:planeIntersection(rememberedPlane,pick.plane!)})))}
+ {btn('Quản lý hình phụ ('+guides.length+')',()=>setTab(5))}
+ </View>
+ <Text style={s.small}>Chọn bộ lọc Điểm để dựng trục qua hai đỉnh. Ghi nhớ một mặt rồi chọn mặt thứ hai để dựng giao tuyến.</Text>
  {pick.plane&&<><Text style={s.title}>Kéo mặt</Text>
  <Text style={s.small}>Kéo mũi tên cam trên mặt hoặc nhập khoảng; số dương đẩy ra theo pháp tuyến, số âm lùi vào.</Text>
  {inputs('push')}
@@ -926,11 +1121,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <View style={s.row}>{btn(capture==='from'?'Chạm điểm nguồn…':capture==='to'?'Chạm điểm đích…':'Di chuyển điểm đến điểm',()=>capture==='from'||capture==='to'?(endCapture(),setFromPoint(null)):startCapture('from'),capture==='from'||capture==='to')}</View>
  <Text style={s.small}>Xoay quanh cạnh, căn hai mặt và đối xứng qua mặt bất kỳ</Text>
  <View style={s.row}>{btn(capture==='edge'?'Chạm một cạnh…':edgeAxis?'Đổi cạnh làm trục':'Chọn cạnh làm trục',()=>capture==='edge'?endCapture():startCapture('edge'),capture==='edge')}{edgeAxis&&btn('Bỏ trục cạnh',()=>setEdgeAxis(null))}</View>
+ {guides.map(g=>g.kind==='axis'&&<View key={g.id}>{btn('Xoay quanh '+g.name,()=>{setAlignXf(null);setEdgeAxis(g.axis)},edgeAxis===g.axis)}</View>)}
  {edgeAxis&&!alignXf&&inputs('eang')}
  <View style={s.row}>{btn(capture==='alignFrom'?'Chạm mặt cần ghép…':capture==='alignTo'?'Chạm mặt đích…':'Căn hai mặt',()=>capture==='alignFrom'||capture==='alignTo'?endCapture():(setAlignFaces({flip:alignFaces.flip}),setAlignXf(null),startCapture('alignFrom')),capture==='alignFrom'||capture==='alignTo')}
  {alignFaces.from&&alignFaces.to&&btn('Đảo hướng',()=>{const flip=!alignFaces.flip;setAlignFaces({...alignFaces,flip});const r=alignPlanes(alignFaces.from!,alignFaces.to!,flip);setAlignXf(r);const f=(n:number)=>String(Number(n.toFixed(4)));setValues(v=>({...v,x:f(r.translation[0]),y:f(r.translation[1]),z:f(r.translation[2])}))},alignFaces.flip)}
  {btn(capture==='mirror'?'Chạm mặt gương…':'Đối xứng qua mặt',()=>capture==='mirror'?endCapture():startCapture('mirror'),capture==='mirror')}</View>
- <View style={s.row}>{btn('Xác nhận',()=>commitXform(false),true,!xformValid||isIdentity(xform))}{btn('Xác nhận và sao chép',()=>commitXform(true),false,!xformValid)}{btn('Hủy',resetXform,false,isIdentity(xform)&&!capture)}</View>
+ {targetsLocked&&<Text style={s.small}>Vật thể đã khóa. Mở khóa trong bảng Vật thể để biến đổi bản gốc.</Text>}
+ <View style={s.row}>{btn('Xác nhận',()=>commitXform(false),true,targetsLocked||!xformValid||isIdentity(xform))}{btn('Xác nhận và sao chép',()=>commitXform(true),false,!xformValid)}{btn('Hủy',resetXform,false,isIdentity(xform)&&!capture)}</View>
  <Text style={s.small}>Mặt phẳng đối xứng đi qua tâm và vuông góc trục đã chọn.</Text>
  <View style={s.row}>{btn('Đối xứng',()=>append({...base,bodyIds:targets,type:'mirror',name:'Đối xứng',plane,mergeResult:false}))}{btn('Tách đôi',()=>append({...base,type:'splitBody',name:'Tách khối',plane,bodyId:selected,keepBoth:true}),false,targets.length!==1||!selected)}</View>
  <Text style={s.small}>Dãy thẳng theo trục đã chọn, thêm hướng 2 để tạo lưới. Dãy tròn quay quanh trục đã chọn đi qua tâm.</Text>
@@ -970,7 +1167,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          <TextInput style={s.input} accessibilityLabel={q.label} autoCapitalize="none" autoCorrect={false} value={paramDraft[q.path]??''} onChangeText={t=>setParamDraft({...paramDraft,[q.path]:t})}/></View>)}
        <View style={s.row}>{btn('Áp dụng',()=>{
          try{
-           const next=setFromText(f,paramDraft,varResult.values);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
+           const changes=Object.fromEntries(params.filter(q=>paramDraft[q.path]!== (f.exprs?.[q.path]??String(Number(q.value.toFixed(6))))).map(q=>[q.path,paramDraft[q.path]]));
+           if(!Object.keys(changes).length){setParamDraft(null);return}
+           const next=setFromText(f,changes,varResult.values);build(steps.map(x=>x.id===f.id?next:x));setParamDraft(null);
          }catch(e){Alert.alert('Thông số',e instanceof Error?e.message:'')}
        },true)}{btn('Hủy',()=>setParamDraft(null))}</View>
        <Text style={s.small}>Nhập số hoặc công thức theo biến, ví dụ: dai * 2 + 5. Áp dụng sẽ dựng lại toàn bộ lịch sử. Bấm Hủy để giữ nguyên kết quả hiện tại.</Text>
@@ -991,12 +1190,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
            Alert.alert('Xóa bước "'+f.name+'"?','Bước sẽ bị gỡ khỏi lịch sử. Muốn giữ lại để dùng sau, hãy chọn Tạm tắt.',[{text:'Hủy'},{text:'Xóa',onPress:()=>{setStepSel(null);historyTask(()=>{const rest=steps.filter(x=>x.id!==f.id);return f.stop?setStop(rest,i-1>=0?i-1:null):rest})}}]);
          })}
        </View>
-       {!params.length&&<Text style={s.small}>Bước này không có thông số số để sửa.</Text>}
+       {!params.length&&<Text style={s.small}>Bước này không có kích thước để sửa.</Text>}
        {f.exprs&&<Text style={s.small}>Công thức: {Object.entries(f.exprs).map(([k,e])=>(params.find(q=>q.path===k)?.label??k)+' = '+e).join(' · ')}</Text>}
        {formulaErrors[f.id]&&<Text style={[s.small,{color:pal.danger}]}>{formulaErrors[f.id]}</Text>}
      </>}
    </>;
  })()}
+ {steps.length>0&&btn('Hợp nhất lịch sử',()=>{
+   if(rawBodies.some(b=>items.bodies[b.bodyId]?.locked)){Alert.alert('Vật thể đang khóa','Mở khóa các vật thể trước khi hợp nhất.');return}
+   Alert.alert('Hợp nhất lịch sử?', 'Thay '+steps.length+' bước bằng '+rawBodies.length+' khối BREP, gồm cả khối ẩn. Các bước tạm tắt và bước sau điểm dừng sẽ bị bỏ. Không thể sửa thông số cũ hoặc liên kết công thức sau khi gộp. Có thể hoàn tác trong phiên này.',[
+     {text:'Hủy',style:'cancel'},{text:'Hợp nhất',onPress:()=>{lock(true);statusTo('Đang hợp nhất lịch sử…');post({type:'cadMerge'})}}
+   ]);
+ },false,!rawBodies.length)}
  <Text style={s.title}>Biến dùng chung</Text>
  {variables.map(v=><View key={v.name} style={s.row}>
    {btn(v.name+' = '+v.expr+(varResult.errors[v.name]?' · lỗi':v.expr.trim()!==String(varResult.values[v.name])?' → '+Number(varResult.values[v.name]?.toFixed(4)):''),()=>setVarDraft({name:v.name,expr:v.expr,editing:v.name}),varDraft?.editing===v.name)}
@@ -1027,25 +1232,54 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {tab===5&&btn(boxMode?'Tắt chọn vùng':'Chọn nhiều bằng vùng quét',()=>{setBoxMode(!boxMode);if(!boxMode)setTab(-1)},boxMode)}
  </>}
  {tab===5&&<>
+ <Text style={s.title}>Lọc theo loại</Text>
+ <View style={s.row}>{(['all','body','sketch','axis','plane'] as const).map((k,i)=>btn(['Tất cả loại','Khối','Phác thảo','Trục','Mặt phẳng'][i],()=>{setItemKind(k);setRenaming(null);setEditGuide(undefined)},itemKind===k))}</View>
  <TextInput style={s.input} accessibilityLabel="Tìm vật thể theo tên" placeholder="Tìm theo tên" placeholderTextColor={pal.placeholder} value={query} onChangeText={setQuery} maxLength={60}/>
- {!!query&&<View style={[s.row,{alignItems:'center'}]}><Text style={[s.small,{flex:1}]}>{filtered.length}/{bodies.length} vật thể khớp</Text>{btn('Xóa bộ lọc',()=>setQuery(''))}</View>}
+ {!!query&&<View style={s.row}><Text style={s.small}>{matchCount} kết quả</Text>{btn('Xóa bộ lọc',()=>setQuery(''))}</View>}
+ {!matchCount&&<Text style={s.small}>Không có mục phù hợp.</Text>}
+ {visibleStrokes.length>0&&<>
+ <Text style={s.title}>Phác thảo · {visibleStrokes.length} nét</Text>
+ {visibleStrokes.map(({st,label})=><View key={st.id}>{btn(label,()=>{
+   setEditTool(null);setConstrainMode(false);setFreehand(false);setSuggestion(null);setPoints([]);drawPath(false);
+   if(st.kind==='arcCenter')setValues(v=>({...v,arcAngle:String(st.params?.sweepDeg??90)}));
+   setStrokeId(st.id);setSketchFocus(st.id);setPickedRegions([]);setPicked([]);showSketchPanel(false);setTab(1);
+   if(st.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}));
+ })}</View>)}
  </>}
- {(tab===5||tab===9||tab===3||tab===2)&&<>
+ </>}
+ {tab===5&&visibleGuides.length>0&&<>
+ <Text style={s.title}>Hình học dựng phụ</Text>
+ <Text style={s.small}>Mỗi bước lưu riêng vị trí trục hoặc mặt phẳng khi sử dụng. Ẩn hay xóa hình phụ vẫn giữ nguyên các bước đã tạo.</Text>
+ {visibleGuides.map(g=><View key={g.id}>
+ {btn((g.kind==='axis'?'Trục · ':'Mặt phẳng · ')+g.name+(g.hidden?' (ẩn)':''),()=>locateGuide(g.id),guideFocus===g.id)}
+ <View style={s.row}>
+ {g.kind==='plane'?btn('Phác thảo',()=>setSketchPlane(g.plane,true)):btn('Dùng làm trục xoay',()=>{setAlignXf(null);setEdgeAxis(g.axis);setTab(3)})}
+ {btn(g.hidden?'Hiện':'Ẩn',()=>updateItems({...items,constructs:hideGuide(guides,g.id,!g.hidden)}))}
+ {btn('Đổi tên',()=>setEditGuide({id:g.id,name:g.name}))}
+ {btn('Xóa',()=>Alert.alert('Xóa '+g.name+'?',undefined,[{text:'Hủy'},{text:'Xóa',onPress:()=>updateItems({...items,constructs:removeConstruct(guides,g.id)})}]))}
+ </View>
+ {editGuide?.id===g.id&&<>
+ <TextInput accessibilityLabel="Tên hình dựng phụ" style={s.input} value={editGuide.name} maxLength={80} onChangeText={name=>setEditGuide({id:g.id,name})}/>
+ <View style={s.row}>{btn('Lưu tên',()=>{updateItems({...items,constructs:renameConstruct(guides,g.id,editGuide.name)});setEditGuide(undefined)},true,!editGuide.name.trim())}{btn('Hủy',()=>setEditGuide(undefined))}</View>
+ </>}
+ </View>)}
+ </>}
+ {((tab===5&&bodiesVisible)||tab===9||tab===3||tab===2)&&<>
  <Text style={s.small}>{bodies.length?bodies.length+' vật thể':'Chưa có vật thể'}</Text>
  {(tab===5?filtered:bodies).map(b=>{
    const meta=items.bodies[b.bodyId],locked=!!meta?.locked,off=hidden.includes(b.bodyId);
    return <View key={b.bodyId} style={{gap:6}}>
    {renaming===b.bodyId?<View style={s.row}><TextInput autoFocus style={[s.input,{flex:1}]} accessibilityLabel="Tên vật thể" maxLength={120} value={nameDraft} onChangeText={setNameDraft} selectTextOnFocus/>
-     {btn('Lưu',()=>{itemsTask(st=>renameBody(st,b.bodyId,nameDraft));setRenaming(null)},true)}{btn('Hủy',()=>setRenaming(null))}</View>:
+     {btn('Lưu',()=>{itemsTask(st=>renameBody(st,b.bodyId,nameDraft));setRenaming(null);setQuery('')},true,locked||!nameDraft.trim())}{btn('Hủy',()=>setRenaming(null))}</View>:
    <View style={s.row}>
-     <View style={{flex:1}}>{btn((locked?'Đã khóa · ':'')+b.name+(off?' (ẩn)':''),()=>{if(off)itemsTask(st=>showBody(st,b.bodyId));isolate(null);select(b.bodyId);setTool('');setPick(undefined);if(tab===5)setTab(-1)},selected===b.bodyId)}</View>
+     <View style={{flex:1}}>{btn((locked?'Đã khóa · ':'')+b.name+(off?' (ẩn)':''),()=>{if(off)itemsTask(st=>showBody(st,b.bodyId));isolate(null);select(b.bodyId);setTool('');setPick(undefined);if(tab===5){setMany([]);post({type:'view',view:'iso',ids:[b.bodyId]})}},selected===b.bodyId)}</View>
      {tab===5&&btn(off?'Hiện':'Ẩn',()=>{
        if(!off&&selected===b.bodyId){select('');setPick(undefined)}
        if(off){isolate(null);itemsTask(st=>showBody(st,b.bodyId))}else itemsTask(st=>setBodyHidden(st,b.bodyId,true));
      })}
    </View>}
    {tab===5&&selected===b.bodyId&&renaming!==b.bodyId&&<View style={s.row}>
-     {btn('Đổi tên',()=>{setNameDraft(b.name);setRenaming(b.bodyId)})}
+     {btn('Đổi tên',()=>{setNameDraft(b.name);setRenaming(b.bodyId)},false,locked)}
      {btn(locked?'Mở khóa':'Khóa',()=>itemsTask(st=>setBodyLocked(st,b.bodyId,!locked)),locked)}
      {items.groups.map(g=><View key={g.id}>{btn(meta?.groupId===g.id?'Bỏ khỏi '+g.name:'Vào '+g.name,()=>itemsTask(st=>moveToGroup(st,[b.bodyId],meta?.groupId===g.id?null:g.id)),meta?.groupId===g.id)}</View>)}
    </View>}
@@ -1121,7 +1355,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Text style={s.small}>{status}</Text>
  <Pressable style={s.button} disabled={busy&&!initial} onPress={close}><Text style={s.text}>Mở chế độ cơ bản</Text></Pressable>
  <Text style={s.title}>Tệp My3D đầy đủ CAD</Text>
- <View style={s.row}>{btn('Lưu tệp My3D',()=>void saveCadFile(),true,!steps.length)}{btn('Mở tệp My3D',()=>void openCadFile())}</View>
+ <View style={s.row}>{btn('Lưu tệp My3D',()=>void saveCadFile(),true,!steps.length&&!guides.length&&!draft.strokes.length&&!draft.plane)}{btn('Mở tệp My3D',()=>void openCadFile())}</View>
  <Text style={s.small}>Tệp lưu tên, đơn vị mm, toàn bộ bước lịch sử và dữ liệu nhập để dựng lại ngoại tuyến. Mở tệp tạo dự án mới; tệp hỏng không làm thay đổi dự án đang mở.</Text>
  <Text style={s.title}>Dự án khác</Text>
  <View style={s.row}>{btn('Dự án mới',()=>void newProject())}{btn('Chép từ bản cơ bản',()=>void newProject(imported()),false,project.solids.length>128)}</View>
@@ -1130,7 +1364,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {btn('Lưu phiên bản ngay',()=>void saveVersion(),false,!projectId)}
  {!versions.length&&<Text style={s.small}>Chưa có phiên bản. Phiên bản được tạo tự động khi lưu cách nhau từ 10 phút.</Text>}
  {versions.map(v=><View key={v.id} style={[s.row,{alignItems:'center'}]}>
-   <Text style={[s.small,{flex:1}]}>{new Date(v.savedAt).toLocaleString('vi-VN')} • {v.stepCount} bước{v.label?' • '+v.label:''}</Text>
+   <Text style={[s.small,{flex:1}]}>{new Date(v.savedAt).toLocaleString('vi-VN')} • {v.stepCount} bước{!v.full?' • Chỉ có các bước CAD':''}{v.label?' • '+v.label:''}</Text>
    {btn('Khôi phục',()=>restoreVersion(v))}
  </View>)}
  <Text style={s.small}>Giữ tối đa 10 phiên bản mỗi dự án để tiết kiệm bộ nhớ máy.</Text>

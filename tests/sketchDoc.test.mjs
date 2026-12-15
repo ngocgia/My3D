@@ -127,3 +127,63 @@ test('Rãnh hai đầu tròn sửa được bề rộng và chiều dài', () =>
   assert.ok(close(Math.max(...v.map(p => p[0])), 43, 1e-9) && close(Math.min(...v.map(p => p[0])), -3, 1e-9));
   assert.ok(close(Math.max(...v.map(p => p[1])), 3, 1e-9), 'Cạnh thẳng tiếp tuyến hai cung');
 });
+
+import { arcByRadius } from '../src/sketchDoc.ts';
+
+test('Cung nhỏ xa gốc và cung ba điểm bất đối xứng giữ đúng điểm giữa ở cả hai chiều',()=>{
+  const points=[[90001,90000],[90000.8,90000.6],[89999,90000]];
+  for(const list of [points,[...points].reverse()]){
+    const arc={id:'test',kind:'arc3',points:list};
+    const path=pathOf(arc);
+    assert.deepEqual(path[0],list[0]);
+    assert.deepEqual(path.at(-1),list[2]);
+    assert.ok(path.some(p=>p[0]===list[1][0]&&p[1]===list[1][1]));
+    assert.ok(Math.abs(strokeLength(arc)-Math.PI)<1e-8);
+  }
+  assert.throws(()=>arcByRadius([0,0],-10),/Bán kính/);
+});
+
+test('Tệp My3D lưu sáu loại nét, góc âm, kích thước, tay nắm và đường dẫn quét',()=>{
+  let d=emptyDraft();
+  for(const [kind,points] of [
+    ['line',[[0,0],[3,4]]],
+    ['polyline',[[0,0],[0,10],[10,10],[10,20]]],
+    ['arc3',[[5,0],[3,4],[-5,0]]],
+    ['arcCenter',arcByRadius([2,3],12)],
+    ['spline',[[0,0],[10,8],[20,-4],[32,2]]],
+    ['bezier',[[0,0],[5,10],[15,10],[20,0]]]
+  ])d=addStroke(d,{id:kind,kind,points,...(kind==='arcCenter'?{params:{sweepDeg:-90}}:{})});
+  d=setLineLength(d,'line',25.5);
+  d=movePoint(d,'spline',1,[10,12]);
+  d=movePoint(d,'bezier',1,[5,20]);
+  const file=parseMy3dFile(serializeCadDocument({name:'Sáu nét',unit:'mm',steps:[],sketch:d}));
+  assert.ok(file.ok,file.error);
+  const saved=file.document.sketch.strokes;
+  assert.deepEqual(saved.map(pathOf),d.strokes.map(pathOf));
+  assert.ok(Math.abs(strokeLength(saved[0])-25.5)<1e-9);
+  assert.equal(pathOf(saved[1]).length,4);
+  assert.ok(Math.abs(strokeLength(saved[3])-6*Math.PI)<1e-8);
+  assert.ok(Math.abs(pathOf(saved[3]).at(-1)[1]+9)<1e-9);
+});
+
+test('Giữ tâm khi kéo góc chữ nhật và kiểm tra tiếp tuyến rãnh nghiêng sau đổi kích thước',()=>{
+  let d=addStroke(emptyDraft(),{id:'r',kind:'rectCenter',points:[[5,5],[15,10]]});
+  d=movePoint(d,'r',1,[25,13]);
+  const rect=makeProfile(profileOf(d.strokes[0]),'rect');
+  assert.deepEqual([rect.centroid.x,rect.centroid.y,rect.areaMm2],[5,5,640]);
+  d=addStroke(d,{id:'slot',kind:'slot',points:[[3,-2],[6,2]],params:{width:2}});
+  d=setSlot(d,'slot',8,25);
+  const read=parseMy3dFile(serializeCadDocument({name:'Thử rãnh',unit:'mm',steps:[],sketch:d}));
+  assert.ok(read.ok,read.error);
+  const slot=read.document.sketch.strokes[1], [a,b]=slot.points;
+  const v=strokeVertices(slot),half=v.length/2;
+  for(const [p,q] of [[v[0],v.at(-1)],[v[half-1],v[half]]]){
+    const x=p[0]-q[0],y=p[1]-q[1];
+    assert.ok(close(Math.hypot(x,y),25));
+    for(const [point,center] of [[p,b],[q,a]]){
+      const dx=point[0]-center[0],dy=point[1]-center[1];
+      assert.ok(close(Math.hypot(dx,dy),4));
+      assert.ok(close(dx*x+dy*y,0));
+    }
+  }
+});

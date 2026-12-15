@@ -1,3 +1,5 @@
+import { mergeHistory, checkMerge } from './mergeHistory';
+import { edgePlane, type ConstructItem } from './construct';
 import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
@@ -10,6 +12,7 @@ import { projectPoints, sanitizePlane, XY } from './sketchPlane';
 import { createGizmo, createPushArrow } from './gizmo';
 import { avoidCircle, labelsFor, type DimLabel } from './dimLabels';
 import { matrixOf, type Xform } from './transformMath';
+import { targetSignature } from './topoRef';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
 type Bodies=Awaited<ReturnType<typeof replay>>;
@@ -24,6 +27,33 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   const gizmo=createGizmo(group.parent??group);
   let preview:{ids:string[];xform:Xform;gizmo:boolean}|null=null;
   const upright=new THREE.Matrix4().makeRotationX(-Math.PI/2);
+  // Tách hình phụ khỏi các khối để không bắt nhầm khi chọn và không làm thay đổi khung nhìn.
+  const guides=new THREE.Group();
+  guides.rotation.x=-Math.PI/2;
+  (group.parent??group).add(guides);
+  function showGuides(items:ConstructItem[],focus?:string){
+    for(const child of [...guides.children]){guides.remove(child);dispose(child)}
+    const size=Math.max(20,...bodies.map(b=>Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))));
+    for(const item of items){
+      if(item.hidden)continue;
+      const active=item.id===focus;
+      if(item.kind==='axis'){
+        const o=new THREE.Vector3(...item.axis.origin),d=new THREE.Vector3(...item.axis.direction).multiplyScalar(size);
+        const g=new THREE.BufferGeometry().setFromPoints([o.clone().sub(d),o.clone().add(d)]);
+        const line=new THREE.Line(g,new THREE.LineDashedMaterial({color:active?0xe9276e:0xf28b25,dashSize:size/18,gapSize:size/50,depthTest:false,depthWrite:false,transparent:true}));
+        line.userData.guide=item.id;line.computeLineDistances();line.renderOrder=4;guides.add(line);
+      }else{
+        const p=item.plane,x=new THREE.Vector3(...p.xAxis),z=new THREE.Vector3(...p.normal);
+        const g=new THREE.PlaneGeometry(size,size);
+        const face=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:active?0xe9276e:0x219dff,transparent:true,opacity:active?.32:.15,side:THREE.DoubleSide,depthWrite:false}));
+        face.position.set(...p.origin);
+        face.setRotationFromMatrix(new THREE.Matrix4().makeBasis(x,z.clone().cross(x),z));
+        face.add(new THREE.LineSegments(new THREE.EdgesGeometry(g),new THREE.LineBasicMaterial({color:0x258ad6})));
+        face.userData.guide=item.id;guides.add(face);
+      }
+    }
+    draw();
+  }
   function applyPreview(){
     for(const [id,m] of meshes){
       if(preview&&preview.ids.includes(id)){
@@ -129,6 +159,20 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
       el.textContent=label.text;el.style.left=p[0]+'px';el.style.top=p[1]+'px';el.style.display='block';
     });
   }
+  let picked:{bodyId:string;kind:'edge'|'face';indices:number[]}|null=null;
+  // Tô sáng mọi cạnh hoặc mặt trong bộ chọn nhiều.
+  function showPicked(){
+    const b=picked&&bodies.find(v=>v.bodyId===picked!.bodyId),m=b&&meshes.get(b.bodyId);
+    if(!picked||!b||!m)return;
+    for(const i of picked.indices){
+      const edge=picked.kind==='edge'?b.edges[i]:undefined,f=picked.kind==='face'?b.faces[i]:undefined;
+      if(edge){const line=new Line2(new LineGeometry().setPositions(edge.points),new LineMaterial({color:'#ff5a1f',linewidth:5,depthTest:false}));line.renderOrder=2;m.add(line)}
+      if(f){
+        const g=new THREE.BufferGeometry();g.setAttribute('position',m.geometry.attributes.position);g.setIndex(m.geometry.index);g.setDrawRange(3*f.startTriangle,3*f.triangleCount);
+        m.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:'#ff9a5c',side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2})));
+      }
+    }
+  }
   function highlight(id:string,pick?:PickInfo){
     const sel=bodies.find(v=>v.bodyId===id);
     dimSel=sel&&!many.length?{bodyId:id,labels:labelsFor(sel,pick)}:null;
@@ -157,6 +201,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         line.renderOrder=2;m.add(line);
       }
     }
+    showPicked();
     // Bản xem trước kéo mặt bị gỡ cùng các lớp tô sáng, nên dựng lại sau khi tô sáng.
     if(pushState)showPush();else draw();
   }
@@ -167,6 +212,13 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     const point=hit.object.worldToLocal(hit.point.clone());
     const result=resolvePick(b,hit.faceIndex??-1,[point.x,point.y,point.z],filter);
     if(!result){send({type:'cadPick',id:null});return}
+    const face=b.faces[result.face],edge=b.edges[result.edge],at=point.toArray();
+    const pick:PickInfo=result;pick.at=at;
+    if(face?.surfaceType==='cylinder'&&face.axis&&face.radiusMm)pick.cylinder={axis:face.axis,radius:face.radiusMm,at};
+    if(edge){
+      try{pick.edgePlane=edgePlane(edge,at);pick.approximate=edge.curveType!=='line'&&!edge.circle}
+      catch{/* Cạnh suy biến vẫn có thể được chọn để kiểm tra. */}
+    }
     send({type:'cadPick',id:bodyId,pick:filter==='body'?undefined:result});
   }
   // Chạm hai lần: chọn cả khối dù bộ lọc đang là mặt, cạnh hay đỉnh.
@@ -182,9 +234,14 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     send({type:'cadContext',id:b?bodyId:null,pick:result,x,y});
   }
   // Hộp bao (tọa độ cảnh) của các khối được nêu và đang hiện; rỗng khi không có khối nào.
+  function guideBounds(id:string){
+    const obj=guides.children.find(c=>c.userData.guide===id);
+    guides.updateMatrixWorld(true);
+    return obj?new THREE.Box3().setFromObject(obj):new THREE.Box3();
+  }
   function boundsOf(ids:string[]){
     const box=new THREE.Box3();
-    for(const id of ids){const m=meshes.get(id);if(m?.visible)box.expandByObject(m)}
+    for(const id of ids){const m=meshes.get(id);if(m)box.expandByObject(m)}
     return box;
   }
   async function receive(msg:any){
@@ -195,14 +252,23 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         send({type:'kernelAck',token,index:msg.index});
         if(done){const buffer=receiver.take();receiver=undefined;await bridge.initialize(buffer);send({type:'cadReady'})}
       }
+      if(msg.type==='cadMerge'){
+        const steps=await mergeHistory(bodies,id=>bridge.call<Uint8Array>('exportBrepBody',[id]));
+        send({type:'cadMerged',steps});
+      }
       if(msg.type==='cadBuild'){
         let next:Bodies;
-        try{next=await bridge.call<Bodies>('replay',[msg.steps])}
+        try{
+          next=await bridge.call<Bodies>('replay',[msg.steps]);
+          if(msg.merge)checkMerge(bodies,next);
+        }
         catch(error){
-          try{await bridge.call('replay',[committed])}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
+          try{show(await bridge.call<Bodies>('replay',[committed]))}catch{send({type:'cadLost',message:'Không khôi phục được mô hình.'});return}
           throw error;
         }
-        show(next);committed=msg.steps;pushState=null;showPush();applyPreview();
+        show(next);
+        if(msg.previewReference){send({type:'cadReferenceReady'});return}
+        committed=msg.steps;pushState=null;showPush();applyPreview();
         send({type:'cadBuilt',bodies:bodies.map(({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox})=>({bodyId,name,volumeMm3,surfaceAreaMm2,boundingBox}))});
       }
       if(msg.type==='cadPush'&&!push.dragging){
@@ -218,9 +284,16 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           ?{ids:msg.ids.filter((id:unknown)=>typeof id==='string'),xform:x,gizmo:!!msg.gizmo}:null;
         applyPreview();
       }
+      if(msg.type==='cadGuides')showGuides(msg.items,msg.focus);
       if(msg.type==='cadLabels'){dimOn=!!msg.enabled;draw()}
       if(msg.type==='cadFilter'&&['all','body','face','edge','vertex'].includes(msg.mode))filter=msg.mode;
+      // Chuỗi cạnh tiếp tuyến với cạnh đang chọn, kèm dấu nhận dạng từng cạnh.
+      if(msg.type==='cadChain'){
+        const b=bodies.find(v=>v.bodyId===msg.bodyId);
+        if(b){const list=await bridge.call<number[]>('tangentChain',[b.bodyId,msg.edge]);send({type:'cadChain',bodyId:b.bodyId,items:list.map(index=>({index,ref:targetSignature(b,'edge',index)}))})}
+      }
       if(msg.type==='cadSelect'){
+        picked=msg.set??null;
         many=Array.isArray(msg.ids)?msg.ids:[];
         for(const [id,mesh] of meshes)mesh.visible=!msg.hidden?.includes(id);
         highlight(msg.id,msg.pick);
@@ -248,7 +321,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
           await new Promise(resolve=>setTimeout(resolve,10));
         }
       }
-    }catch(e){const st=e as {stepId?:string;lost?:boolean};send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.',stepId:st?.stepId,lost:!!st?.lost})}
+    }catch(e){const st=e as {stepId?:string;lost?:boolean;slot?:number};send({type:msg.type.startsWith('kernel')?'cadLost':'cadError',message:e instanceof Error?e.message:'Không thể dựng hình.',stepId:st?.stepId,lost:!!st?.lost,slot:st?.slot})}
   }
   // Chọn các khối hiển thị theo vùng quét; dùng 8 góc hộp bao chiếu lên màn hình.
   function boxSelect(rect:ScreenRect,project:(v:THREE.Vector3)=>[number,number]){
@@ -260,5 +333,5 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     });
     send({type:'cadBoxSelect',ids:selectInBox(rect,projected)});
   }
-  return {receive,drawLabels,pick,pickBody,context,boundsOf,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
+  return {receive,drawLabels,pick,pickBody,context,boundsOf,guideBounds,boxSelect,gizmoDown,gizmoMove,gizmoUp,get active(){return active}};
 }

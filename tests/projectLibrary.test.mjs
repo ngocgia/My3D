@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ProjectLibrary, LIBRARY_KEY, LEGACY_STEPS_KEY, stepsKey } from '../src/projectLibrary.ts';
+import { ProjectLibrary, LIBRARY_KEY, LEGACY_STEPS_KEY, stepsKey, versionKey, AUTO_VERSION_MS } from '../src/projectLibrary.ts';
 
 function memory() {
   const map = new Map();
@@ -121,7 +121,8 @@ test('Tạo nhiều phiên bản tự động, khôi phục bản trước mà v
   assert.equal((await lib.listVersions(p.id)).length, 4, 'Không chụp trùng trạng thái');
   for (let i = 0; i < 15; i++) { time += 1; await lib.saveSteps(p.id, [box('a', 50 + i)], 0); }
   assert.equal((await lib.listVersions(p.id)).length, 10, 'Giới hạn 10 phiên bản');
-  assert.equal([...storage.map.keys()].filter(k => k.includes('.v.')).length, 10);
+  const expected = (await lib.listVersions(p.id)).flatMap(v => ['', '.items', '.sketch'].map(s => versionKey(p.id, v.id) + s));
+  assert.deepEqual([...storage.map.keys()].filter(k => k.includes('.v.')).sort(), expected.sort());
 });
 
 test('Ảnh thu nhỏ gắn đúng dự án, cập nhật, đi theo bản sao và bị xóa cùng dự án', async () => {
@@ -160,4 +161,122 @@ test('Tạo, đổi tên thư mục và chuyển dự án giữa hai thư mục'
   await again.moveToFolder(p.id, x.id);
   await again.moveToFolder(p.id, null);
   assert.equal((await again.get(p.id)).folderId, undefined);
+});
+
+test('Hình dựng phụ và mặt phác thảo theo đúng dự án sau nhân bản, ẩn và khởi động lại', async () => {
+  const storage = memory(), lib = new ProjectLibrary(storage, now);
+  const a = await lib.create('Trụ thử', [box('a')]);
+  const plane = { origin: [5, 2, 3], normal: [1, 0, 0], xAxis: [0, 0, 1] };
+  const constructs = [
+    { id: 'p', name: 'Mặt tiếp tuyến', kind: 'plane', plane, hidden: true },
+    { id: 'a', name: 'Đường tâm', kind: 'axis', axis: { origin: [1, 2, 3], direction: [0, 0, 1] } }
+  ];
+  await lib.saveItems(a.id, { bodies: {}, groups: [], constructs });
+  await lib.saveSketch(a.id, { version: 1, strokes: [], plane });
+  const b = await lib.duplicate(a.id);
+  await lib.saveItems(a.id, { bodies: {}, groups: [] });
+  await lib.saveSketch(a.id, { version: 1, strokes: [] });
+  const again = new ProjectLibrary(storage, now);
+  assert.equal((await again.loadItems(a.id)).constructs, undefined);
+  assert.equal((await again.loadSketch(a.id)).plane, undefined);
+  assert.deepEqual((await again.loadItems(b.id)).constructs, constructs);
+  assert.deepEqual((await again.loadSketch(b.id)).plane, plane);
+});
+
+const info = size => ({
+  bodies: { a: { name: 'Đế ' + size, locked: true } }, groups: [{ id: 'g', name: 'Cụm ' + size }],
+  variables: [{ name: 'd', expr: String(size) }],
+  constructs: [{ id: 'p', name: 'Trục', kind: 'axis', hidden: true, axis: { origin: [size, 0, 0], direction: [0, 0, 1] } }],
+  views: [{id:'v',name:'Góc',position:[size,5,4],target:[0,0,0],zoom:1,flat:false}]
+});
+const drawing = size => ({ version: 1, strokes: [{ id: 'l', kind: 'line', points: [[0, 0], [size, 1]] }] });
+
+test('Khôi phục đủ hai phiên bản, khởi động lại và quay về bản mới nhất', async () => {
+  const storage = memory();
+  let time = 1;
+  const lib = new ProjectLibrary(storage, () => time);
+  const { id } = await lib.create('Đế', [box('a', 10)], true, {items:info(10), sketch:drawing(10)});
+  await lib.saveSteps(id, [box('a', 20)], undefined, info(20));
+  await lib.saveSketch(id, drawing(20));
+  time += AUTO_VERSION_MS;
+  await lib.saveItems(id, info(30));
+  const [b, a] = await lib.listVersions(id);
+  assert.equal(b.label, 'Tự động');
+  const stateA = await lib.readVersion(id, a.id);
+  assert.deepEqual(stateA.items, info(10));
+  assert.deepEqual(stateA.sketch, drawing(10));
+  assert.deepEqual((await lib.readVersion(id, b.id)).items, info(20));
+  await lib.restoreVersion(id, stateA);
+  const again = new ProjectLibrary(storage, () => time);
+  assert.deepEqual(await again.loadItems(id), info(10));
+  assert.deepEqual(await again.loadSketch(id), drawing(10));
+  assert.equal((await again.loadSteps(id))[0].width, 10);
+  const latest = (await again.listVersions(id))[0];
+  assert.equal(latest.label, 'Trước khi khôi phục');
+  await again.restoreVersion(id, await again.readVersion(id, latest.id));
+  assert.deepEqual(await again.loadItems(id), info(30));
+  assert.deepEqual(await again.loadSketch(id), drawing(20));
+  assert.equal((await again.loadSteps(id))[0].width, 20);
+});
+
+test('Chỉ đổi nét, khóa hoặc hình phụ vẫn tạo phiên bản riêng, không chụp trùng', async () => {
+  let time=0;
+  const lib = new ProjectLibrary(memory(), () => time);
+  const {id} = await lib.create('Nét');
+  await lib.saveSketch(id,drawing(10));
+  time += AUTO_VERSION_MS;
+  await lib.saveSketch(id,drawing(20));
+  await lib.snapshot(id);
+  await lib.saveItems(id,info(10));
+  await lib.snapshot(id);
+  await lib.snapshot(id);
+  const versions = await lib.listVersions(id);
+  assert.equal(versions.length,4);
+  assert.deepEqual((await lib.readVersion(id,versions[2].id)).sketch,drawing(10));
+  assert.deepEqual((await lib.readVersion(id,versions[0].id)).items,info(10));
+});
+
+test('Bản cũ chỉ chứa bước không trộn dữ liệu mới, bản thiếu phác thảo bị từ chối', async () => {
+  const storage = memory(), lib = new ProjectLibrary(storage,now);
+  const {id} = await lib.create('Cũ',[box('a')]);
+  await lib.saveItems(id,info(15));
+  const [v] = await lib.listVersions(id);
+  storage.map.delete(versionKey(id,v.id)+'.sketch');
+  await assert.rejects(lib.readVersion(id,v.id),/thiếu/);
+  const index = JSON.parse(storage.map.get(LIBRARY_KEY));
+  delete index.projects[0].versions[0].full;
+  storage.map.delete(versionKey(id,v.id)+'.items');
+  storage.map.set(LIBRARY_KEY,JSON.stringify(index));
+  const again = new ProjectLibrary(storage,now);
+  const legacy = await again.readVersion(id,v.id);
+  assert.ok(legacy.legacy);
+  await again.restoreVersion(id,legacy);
+  assert.deepEqual(await again.loadItems(id),{bodies:{},groups:[]});
+  const [saved] = await again.listVersions(id);
+  assert.deepEqual((await again.readVersion(id,saved.id)).items,info(15));
+});
+
+test('Hết chỗ trong khi phục hồi không mất dữ liệu hiện hành, chỉ mục hoặc phiên bản cũ', async () => {
+  for(const batch of [true,false]){
+    const storage=memory(), lib=new ProjectLibrary(storage,now);
+    const {id}=await lib.create('Thử',[box('a',10)],true,{items:info(10),sketch:drawing(10)});
+    await lib.saveSteps(id,[box('a',20)],undefined,info(20));
+    await lib.saveSketch(id,drawing(20));
+    const [v]=await lib.listVersions(id);
+    const saved=await lib.readVersion(id,v.id), before=new Map(storage.map);
+    if(batch)storage.multiSet=async entries=>{
+      assert.equal(entries.length,7);
+      assert.equal(entries.at(-1)[0],LIBRARY_KEY);
+      throw Error('Hết chỗ');
+    };
+    else {
+      const write=storage.setItem;
+      storage.setItem=async(k,v)=>{if(k===LIBRARY_KEY)throw Error('Hết chỗ');await write(k,v)};
+    }
+    await assert.rejects(lib.restoreVersion(id,saved),/Hết chỗ/);
+    assert.deepEqual(storage.map,before);
+    assert.deepEqual(await lib.listVersions(id),[v]);
+    assert.deepEqual(await lib.loadItems(id),info(20));
+    assert.deepEqual(await lib.loadSketch(id),drawing(20));
+  }
 });
