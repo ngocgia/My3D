@@ -31,7 +31,7 @@ export class ReplayCache {
     return JSON.stringify([step,ids.map(id=>[id,this.versions.get(id)])]);
   }
   private record(step:Step, outputs:{id:string}[], version:number) {
-    if(step.type==='delete'||step.type==='splitBody')this.versions.delete(step.bodyId);
+    if(step.type==='delete'||step.type==='splitBody'||step.type==='splitBy')this.versions.delete(step.bodyId);
     if(step.type==='boolean'&&!step.keepOriginals)for(const id of step.toolBodyIds)this.versions.delete(id);
     for(const out of outputs)this.versions.set(out.id,version);
   }
@@ -40,7 +40,7 @@ export class ReplayCache {
     if(!saved || saved.key!==key)return;
     this.hits++;
     const meshes:TopologyMesh[]=[];
-    if(step.type==='splitBody')kernel.disposeBody(step.bodyId);
+    if(step.type==='splitBody'||step.type==='splitBy')kernel.disposeBody(step.bodyId);
     if(step.type==='boolean'&&!step.keepOriginals)for(const id of step.toolBodyIds)kernel.disposeBody(id);
     for(const {id,bytes} of saved.outputs)meshes.push(await kernel.restoreBrepBody(id,bytes));
     this.record(step,saved.outputs,saved.version);

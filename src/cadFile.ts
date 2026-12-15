@@ -1,6 +1,8 @@
 // Định dạng tệp .my3d đầy đủ CAD: lưu tên, đơn vị, các bước lịch sử theo thứ tự
 // và dữ liệu nhập (BREP, STEP, STL) để dựng lại ngoại tuyến bằng cùng bộ dựng hình.
 // Tệp chỉ chứa bước lịch sử; hình học được tính lại khi mở, không lưu lưới hiển thị.
+import type { Cutter } from './kernel/OcctAdapter.ts';
+import { MAX_TEXT } from './textOutline.ts';
 import type { Step, Summary } from './kernel/replay';
 import { decodeBase64 } from './kernel/transfer.ts';
 import { sanitizeProject } from './model.ts';
@@ -113,6 +115,16 @@ function bodyIds(v: unknown): string[] {
 // Dấu nhận dạng cạnh hoặc mặt: chỉ nhận vectơ đơn vị hợp lệ, sai thì bỏ (không chặn mở tệp).
 import { readSignature as topoSig } from './topoRef.ts';
 
+const otherFace = (v: unknown) => isObject(v) ? { bodyId: id((v as Record<string, unknown>).bodyId, 'Vật thể chứa mặt đích'), ...picked(v) } : fail('Mặt đích không hợp lệ.');
+// Nét chia: một hình kín, hoặc một nét mở từ 2 đến 64 điểm.
+function cutter(v: unknown): Cutter {
+  if (!isObject(v)) return fail('Nét chia không hợp lệ.');
+  const c = v as Record<string, unknown>, at = c.plane !== undefined ? { plane: framed(c.plane) } : {};
+  if (c.outline !== undefined) return { outline: outline(c.outline), ...at };
+  const path = points(c.path, 'Nét chia', 64);
+  if (path.length < 2 || (c.curve !== undefined && c.curve !== 'arc' && c.curve !== 'spline') || (c.curve === 'arc' && path.length !== 3)) fail('Nét chia không hợp lệ.');
+  return { path, ...(c.curve ? { curve: c.curve as 'arc' | 'spline' } : {}), ...at };
+}
 // Mặt phẳng tùy chỉnh, chuẩn hóa về hệ trục trực chuẩn.
 const framed = (v: unknown) => sanitizePlane(plane(v)) ?? fail('Mặt phẳng phác thảo không hợp lệ.');
 // Cạnh hoặc mặt đã chọn: chỉ số và dấu nhận dạng.
@@ -247,6 +259,20 @@ function sanitizeStepBody(raw: unknown): Step {
       if (s.curve === 'arc' && path.length !== 3) fail('Cung dẫn cần đúng ba điểm.');
       return { ...head, type: 'sweep', outline: outline(s.outline), path, ...(s.curve ? { curve: s.curve as 'arc' | 'spline' } : {}), ...options(s) };
     }
+    case 'splitFace': {
+      const more = morePicks(s.more);
+      return { ...head, type: 'splitFace', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), ...(more ? { more } : {}), cutter: cutter(s.cutter) };
+    }
+    case 'splitBy':
+      return { ...head, type: 'splitBy', bodyId: id(s.bodyId, 'Vật thể'), ...(s.tool !== undefined ? { tool: otherFace(s.tool) } : { cutter: cutter(s.cutter) }) };
+    case 'replaceFace':
+      return { ...head, type: 'replaceFace', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), toFace: otherFace(s.toFace) };
+    case 'text': {
+      if (typeof s.text !== 'string' || !s.text.trim() || [...s.text].length > MAX_TEXT) fail('Nội dung chữ không hợp lệ.');
+      if (!Array.isArray(s.at) || s.at.length !== 2) fail('Vị trí chữ không hợp lệ.');
+      return { ...head, type: 'text', text: s.text as string, size: positive(s.size, 'Chiều cao chữ'), value: num(s.value, 'Chiều dày chữ'), at: [num((s.at as unknown[])[0], 'Vị trí chữ'), num((s.at as unknown[])[1], 'Vị trí chữ')],
+        ...(s.z !== undefined ? { z: num(s.z, 'Cao độ') } : {}), ...(s.plane !== undefined ? { plane: framed(s.plane) } : {}), ...options(s) };
+    }
     case 'helix':
       return { ...head, type: 'helix', outline: outline(s.outline), pitch: positive(s.pitch, 'Bước xoắn'), turns: positive(s.turns, 'Số vòng'), ...(s.left === true ? { left: true } : {}), ...(s.plane !== undefined ? { plane: framed(s.plane) } : {}), ...options(s) };
     case 'thread':
@@ -301,8 +327,10 @@ export function checkReferences(steps: Step[]): void {
       case 'mirror': s.bodyIds.forEach(b => need(b, i)); if (!s.mergeResult) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
       case 'patternLinear': case 'patternCircular': s.bodyIds.forEach(b => need(b, i)); prefixes.add(s.id + ':body:'); break;
       case 'splitBody': need(s.bodyId, i); drop(s.bodyId); add(s.id + ':body:0'); if (s.keepBoth) add(s.id + ':body:1'); break;
-      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': case 'thread': need(s.bodyId, i); break;
-      case 'extrude': case 'revolve': case 'loft': case 'sweep': case 'helix':
+      case 'splitBy': need(s.bodyId, i); if (s.tool) { if (s.tool.bodyId === s.bodyId) fail('Bước ' + (i + 1) + ' dùng mặt của chính vật thể để chia.'); need(s.tool.bodyId, i); } drop(s.bodyId); prefixes.add(s.id + ':body:'); break;
+      case 'replaceFace': need(s.bodyId, i); need(s.toFace.bodyId, i); break;
+      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': case 'thread': case 'splitFace': need(s.bodyId, i); break;
+      case 'extrude': case 'revolve': case 'loft': case 'sweep': case 'helix': case 'text':
         if (s.type === 'sweep' && s.edges) need(s.edges.bodyId, i);
         if (s.type === 'extrude' && s.until) need(s.until.bodyId, i);
         if ((s.mode ?? 'new') === 'new') prefixes.add(s.id + ':body:');

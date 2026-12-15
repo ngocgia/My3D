@@ -18,6 +18,10 @@ export function readsOf(step: Step): string[] {
   if (until && typeof until.bodyId === 'string') out.push(until.bodyId);
   const edges = (step as { edges?: { bodyId?: unknown } }).edges;
   if (edges && typeof edges.bodyId === 'string') out.push(edges.bodyId);
+  for (const k of ['tool', 'toFace'] as const) {
+    const face = (step as unknown as Record<string, { bodyId?: unknown } | undefined>)[k];
+    if (face && typeof face.bodyId === 'string') out.push(face.bodyId);
+  }
   return [...new Set(out)];
 }
 // Bước có tạo ra vật thể mang mã này không.
@@ -140,6 +144,7 @@ export function paramsOf(step: Step): Param[] {
     case 'chamfer': return [p('value', 'Khoảng vát (mm)', { min: 0 }), ...(step.value2 !== undefined ? [p('value2', 'Khoảng vát thứ hai (mm)', { min: 0 })] : [])];
     case 'shell': return [p('value', 'Độ dày vỏ (mm)', { min: 0 })];
     case 'helix': return [p('pitch', 'Bước xoắn (mm)', { min: 0 }), p('turns', 'Số vòng', { min: 0, max: 60 }), ...outlineParams(step.outline, 'outline', '')];
+    case 'text': return [p('size', 'Chiều cao chữ (mm)', { min: 0 }), p('value', 'Chiều dày chữ (mm)'), p('at.0', 'Vị trí X (mm)'), p('at.1', 'Vị trí Y (mm)'), ...(step.z !== undefined ? [p('z', 'Dời mặt phác thảo (mm)')] : [])];
     case 'thread': return [p('pitch', 'Bước ren (mm)', { min: 0 }), p('depth', 'Chiều sâu ren (mm)', { min: 0 }), p('value', 'Chiều dài ren (mm)', { min: 0 })];
     case 'draft': return [p('value', 'Góc dốc (°)', { min: -89, max: 89 })];
     case 'hole': return [p('diameter', 'Đường kính lỗ (mm)', { min: 0 }), ...(step.through ? [] : [p('value', 'Chiều sâu lỗ (mm)', { min: 0 })]), p('at.0', 'Vị trí lỗ X trên mặt (mm)'), p('at.1', 'Vị trí lỗ Y trên mặt (mm)')];
