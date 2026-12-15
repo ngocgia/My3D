@@ -9,9 +9,10 @@ import { workerSource } from './kernel/workerSource';
 import { BinaryReceiver, encodeBase64, TRANSFER_CHUNK_BYTES, MAX_KERNEL_BYTES } from './kernel/transfer';
 import type { replay, Step, PickInfo } from './kernel/replay';
 import { projectPoints, sanitizePlane, XY } from './sketchPlane';
-import { createGizmo, createPushArrow } from './gizmo';
-import { avoidCircle, labelsFor, type DimLabel } from './dimLabels';
+import { createGizmo, createPushArrow, toWorld } from './gizmo';
+import { avoidCircle, fmtMm, labelsFor, type DimLabel } from './dimLabels';
 import { matrixOf, type Xform } from './transformMath';
+import { draggedValue, handlesOf, placement, resized, type HandleKey, type Primitive, type ResizeHandle } from './primitiveHandles';
 import { targetSignature } from './topoRef';
 import { resolvePick, boxSelect as selectInBox, type PickFilter, type ScreenRect } from './pickFilter';
 
@@ -87,6 +88,57 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     const n=pushState.normal,d=pushState.distance;ghost.position.set(n[0]*d,n[1]*d,n[2]*d);ghost.renderOrder=4;m.add(ghost);
     draw();
   }
+  // Mũi tên đổi kích thước khối cơ bản: kéo để xem trước khối mới, nhả tay mới dựng lại; chạm để nhập số.
+  let resize:{bodyId:string;shape:Primitive;arrows:{handle:ResizeHandle;arrow:ReturnType<typeof createPushArrow>}[]}|null=null;
+  let resizing:{handle:ResizeHandle;arrow:ReturnType<typeof createPushArrow>;distance:number}|null=null;
+  let shapeGhost:THREE.Mesh|null=null,dragLabel:{bodyId:string;labels:DimLabel[]}|null=null;
+  function clearGhost(){
+    if(shapeGhost){shapeGhost.removeFromParent();shapeGhost.geometry.dispose();(shapeGhost.material as THREE.Material).dispose();shapeGhost=null}
+    dragLabel=null;
+  }
+  function showResize(bodyId?:string,shape?:Primitive,keys:HandleKey[]=[]){
+    for(const a of resize?.arrows??[])a.arrow.remove();
+    resize=null;resizing=null;clearGhost();
+    const b=bodies.find(v=>v.bodyId===bodyId);
+    if(b&&shape&&bodyId){
+      const size=Math.max(4,Math.hypot(...b.boundingBox.max.map((v,i)=>v-b.boundingBox.min[i]))*.2);
+      resize={bodyId,shape,arrows:handlesOf(shape).filter(h=>keys.includes(h.key)).map(handle=>{
+        const arrow=createPushArrow(group.parent??group,'#0b6fe0');arrow.show(handle.at,handle.dir,size,0);return {handle,arrow};
+      })};
+    }
+    draw();
+  }
+  // Ẩn mũi tên ở mặt khuất để không bắt nhầm khi chạm mặt phía trước; mũi tên đang kéo luôn hiện.
+  function faceArrows(camera:THREE.Camera){
+    const look=camera.getWorldDirection(new THREE.Vector3()),flat=(camera as THREE.OrthographicCamera).isOrthographicCamera;
+    for(const {handle,arrow} of resize?.arrows??[]){
+      const sight=flat?look:toWorld(handle.at).sub(camera.position);
+      const visible=resizing?.arrow===arrow||!resizing&&toWorld(handle.dir).dot(sight)<sight.length()*.05;
+      // Hàm chạy sau khi vẽ khung hình, nên vẽ thêm một khung khi có mũi tên đổi trạng thái.
+      if(arrow.root.visible!==visible){arrow.root.visible=visible;draw()}
+    }
+  }
+  function ghostShape(p:Primitive){
+    const w=p.width,h=p.height,up=new THREE.Matrix4().makeRotationX(Math.PI/2);
+    const g=p.kind==='box'?new THREE.BoxGeometry(w,p.depth,h).translate(0,0,h/2)
+      :p.kind==='cylinder'?new THREE.CylinderGeometry(w/2,w/2,h,48).applyMatrix4(up).translate(0,0,h/2)
+      :p.kind==='cone'?new THREE.ConeGeometry(w/2,h,48).applyMatrix4(up).translate(0,0,h/2)
+      :p.kind==='sphere'?new THREE.SphereGeometry(w/2,32,20).translate(0,0,w/2)
+      :new THREE.TorusGeometry((w-h)/2,h/2,16,48).translate(0,0,h/2);
+    return g.applyMatrix4(new THREE.Matrix4().set(...(placement(p) as [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number])));
+  }
+  function dragResize(distance:number){
+    if(!resize||!resizing)return;
+    const {handle,arrow}=resizing,value=draggedValue(resize.shape,handle,distance),next=resized(resize.shape,handle.key,value);
+    resizing.distance=distance;clearGhost();
+    const m=meshes.get(resize.bodyId);if(!m)return;
+    shapeGhost=new THREE.Mesh(ghostShape(next),new THREE.MeshBasicMaterial({color:'#0b6fe0',transparent:true,opacity:.3,side:THREE.DoubleSide,depthTest:false}));
+    shapeGhost.renderOrder=4;m.add(shapeGhost);
+    const at=handlesOf(next).find(h=>h.key===handle.key)!.at;
+    arrow.show(at,handle.dir,arrow.root.scale.x,0);
+    dragLabel={bodyId:resize.bodyId,labels:[{at,text:handle.title+' '+fmtMm(value)}]};
+    draw();
+  }
   function faceCenter(b:Bodies[number],face:number):[number,number,number]{
     const f=b.faces[face],p=b.positions,idx=b.indices;let ax=0,ay=0,az=0,area=0;
     for(let t=f.startTriangle;t<f.startTriangle+f.triangleCount;t++){
@@ -99,11 +151,13 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   }
   function gizmoDown(ray:THREE.Ray){
     if(pushState&&push.begin(ray,pushState.distance))return true;
+    for(const a of resize?.arrows??[])if(a.arrow.begin(ray,0)){resizing={...a,distance:0};return true}
     if(!preview||!gizmo.begin(ray))return false;
     dragBase=JSON.parse(JSON.stringify(preview.xform));return true;
   }
   function gizmoMove(ray:THREE.Ray){
     if(push.dragging&&pushState){const d=push.move(ray);if(d!==null){pushState.distance=d;showPush();send({type:'cadPushValue',distance:d})}return}
+    if(resizing){const d=resizing.arrow.move(ray);if(d!==null)dragResize(d);return}
     const r=gizmo.move(ray);if(!r||!preview||!dragBase)return;
     const next:Xform=JSON.parse(JSON.stringify(dragBase));
     if(r.handle.kind==='move')next.translation[r.handle.axis]=Math.round((dragBase.translation[r.handle.axis]+r.delta)*100)/100;
@@ -111,8 +165,17 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     preview.xform=next;applyPreview();
     send({type:'cadGizmo',translation:next.translation,rotationDeg:next.rotationDeg});
   }
-  function gizmoUp(){gizmo.end();push.end();dragBase=null}
+  function gizmoUp(){
+    gizmo.end();push.end();dragBase=null;
+    if(!resize||!resizing)return;
+    const {handle,arrow,distance}=resizing,value=draggedValue(resize.shape,handle,distance),bodyId=resize.bodyId;
+    arrow.end();resizing=null;
+    // Chạm mà không kéo: mở bàn phím số cho kích thước đó.
+    if(value===handle.value){arrow.show(handle.at,handle.dir,arrow.root.scale.x,0);clearGhost();draw();send({type:'cadResizeTap',bodyId,key:handle.key,value,title:handle.title})}
+    else send({type:'cadResize',bodyId,key:handle.key,value});
+  }
   function show(next:Bodies){
+    showResize();
     for(const mesh of meshes.values()) dispose(mesh);
     meshes.clear(); bodies=next;
     for(const b of bodies){
@@ -136,7 +199,8 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
   let dimOn=true,dimSel:{bodyId:string;labels:DimLabel[]}|null=null;
   const dimEls:HTMLDivElement[]=[];
   function drawLabels(camera:THREE.Camera,w:number,h:number){
-    const m=dimSel&&meshes.get(dimSel.bodyId),list=dimOn&&m?.visible&&dimSel?dimSel.labels:[];
+    faceArrows(camera);
+    const sel=dragLabel??dimSel,m=sel&&meshes.get(sel.bodyId),list=(dimOn||dragLabel)&&m?.visible&&sel?sel.labels:[];
     while(dimEls.length<list.length){
       const el=document.createElement('div');
       el.style.cssText='position:absolute;pointer-events:none;transform:translate(-50%,-50%);padding:3px 7px;border-radius:7px;font:600 12px sans-serif;white-space:nowrap;background:rgba(18,33,52,.82);color:#fff;display:none';
@@ -144,7 +208,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
     }
     // Vùng tròn của tay nắm trên màn hình: nhãn không được nằm trong đó.
     const circles:{c:[number,number];r:number}[]=[];
-    for(const root of [gizmo.root,push.root])if(root.visible){
+    for(const root of [gizmo.root,push.root,...(dragLabel?[]:resize?.arrows.map(a=>a.arrow.root)??[])])if(root.visible){
       const at=root.getWorldPosition(new THREE.Vector3()),edge=at.clone().add(new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion).multiplyScalar(root.scale.x*1.25));
       const a=at.project(camera),b=edge.project(camera);
       circles.push({c:[(a.x+1)/2*w,(1-a.y)/2*h],r:Math.hypot((b.x-a.x)/2*w,(b.y-a.y)/2*h)+14});
@@ -277,6 +341,7 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         pushState=b&&f&&n&&l>0&&msg.show&&Number.isFinite(msg.distance)?{bodyId:b.bodyId,face:msg.face,distance:msg.distance,center:faceCenter(b,msg.face),normal:n.map(v=>v/l) as [number,number,number]}:null;
         showPush();
       }
+      if(msg.type==='cadResizeHandles'&&!resizing)showResize(msg.bodyId,msg.shape,msg.keys);
       if(msg.type==='cadPreview'){
         const x=msg.xform as Xform|null;
         const ok=(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n));

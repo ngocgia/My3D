@@ -47,19 +47,30 @@ export function isSimilarity(m: M4): boolean {
   const tol = 1e-9 * Math.max(...n, 1);
   return Math.abs(n[0] - n[1]) < tol && Math.abs(n[1] - n[2]) < tol && Math.abs(dot(cols[0], cols[1])) < tol * n[0] && Math.abs(dot(cols[1], cols[2])) < tol * n[0] && Math.abs(dot(cols[0], cols[2])) < tol * n[0];
 }
+// Phép xoay quanh điểm gốc đưa hướng đơn vị a về hướng đơn vị want; không trả gì khi hai hướng đã trùng.
+function turnOnto(a: V3, want: V3, origin: V3): AxisRotation | undefined {
+  let axis = cross(a, want);
+  const s = Math.hypot(...axis), deg = Math.atan2(s, dot(a, want)) * 180 / Math.PI;
+  if (deg < 1e-9) return undefined;
+  // Hai hướng ngược nhau: xoay 180° quanh một trục bất kỳ vuông góc.
+  if (s < 1e-9) axis = Math.abs(a[0]) < .9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0]);
+  const l = Math.hypot(...axis);
+  return { origin, direction: [axis[0] / l, axis[1] / l, axis[2] / l], deg };
+}
+// Căn hai trục (hai mặt trụ): xoay ít nhất để hai trục cùng phương rồi dời vuông góc cho trùng nhau.
+// Vị trí dọc theo trục được giữ nguyên; flip quay đầu vật nguồn 180°.
+export function alignAxes(source: { origin: V3; direction: V3 }, target: { origin: V3; direction: V3 }, flip = false): { axisRotation?: AxisRotation; translation: V3 } {
+  const unit = (v: V3): V3 => { const l = Math.hypot(...v); if (l < 1e-12) throw Error('Trục phải có hướng.'); return [v[0] / l, v[1] / l, v[2] / l]; };
+  const a = unit(source.direction), b = unit(target.direction), sign = (dot(a, b) < 0 ? -1 : 1) * (flip ? -1 : 1);
+  const axisRotation = turnOnto(a, b.map(v => v * sign) as V3, source.origin);
+  const w = sub(target.origin, source.origin), along = dot(w, b);
+  return { ...(axisRotation ? { axisRotation } : {}), translation: w.map((v, i) => v - b[i] * along) as V3 };
+}
 // Căn hai mặt phẳng: xoay để pháp tuyến mặt nguồn ngược hướng mặt đích (hoặc cùng hướng khi đảo),
 // rồi dịch theo pháp tuyến đích để mặt nguồn nằm trên mặt đích.
 export function alignPlanes(source: { origin: V3; normal: V3 }, target: { origin: V3; normal: V3 }, flip = false): { axisRotation?: AxisRotation; translation: V3 } {
   const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
-  const a = unit(source.normal), want = flip ? unit(target.normal) : unit(target.normal).map(v => -v) as V3;
-  const c = dot(a, want);
-  let axisRotation: AxisRotation | undefined;
-  if (c < 1 - 1e-12) {
-    let axis = cross(a, want);
-    // Hai pháp tuyến ngược nhau: xoay 180° quanh một trục bất kỳ vuông góc.
-    if (Math.hypot(...axis) < 1e-9) axis = Math.abs(a[0]) < .9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0]);
-    axisRotation = { origin: source.origin, direction: unit(axis), deg: Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI };
-  }
+  const axisRotation = turnOnto(unit(source.normal), flip ? unit(target.normal) : unit(target.normal).map(v => -v) as V3, source.origin);
   const n = unit(target.normal), gap = dot(sub(target.origin, source.origin), n);
   return { ...(axisRotation ? { axisRotation } : {}), translation: [n[0] * gap, n[1] * gap, n[2] * gap] };
 }

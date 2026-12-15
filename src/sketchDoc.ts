@@ -147,14 +147,28 @@ export function validateStroke(stroke: Stroke): string | null {
   try { makeProfile({ kind: stroke.kind as Shape2D, points: stroke.points }, stroke.id); return null; } catch (e) { return e instanceof Error ? e.message : 'Hình không hợp lệ.'; }
 }
 
-// Nét tham gia ràng buộc: đoạn thẳng, gấp khúc, đa giác và đường tròn.
-export const CONSTRAINABLE: StrokeKind[] = ['line', 'polyline', 'polygon', 'circle'];
+// Nét tham gia ràng buộc: đoạn thẳng, gấp khúc, đa giác, đường tròn và cung hở.
+const CONSTRAINABLE: StrokeKind[] = ['line', 'polyline', 'polygon', 'circle', 'arc3', 'arcCenter'];
+export const isArc = (s: Stroke) => s.kind === 'arc3' || s.kind === 'arcCenter';
+export const constrainable = (s: Stroke) => CONSTRAINABLE.includes(s.kind) && !(s.kind === 'arcCenter' && Math.abs(s.params?.sweepDeg ?? 90) > 359.9);
+// Tâm, bán kính, góc đầu và góc quét của cung; hai đầu mút là điểm ':1', ':2' với cung theo tâm và ':0', ':2' với cung ba điểm.
+export function arcOf(s: Stroke): { center: Point; radius: number; startDeg: number; sweepDeg: number } {
+  if (s.kind === 'arc3') return arcThroughPoints(s.points[0], s.points[1], s.points[2]);
+  const [c, p] = s.points;
+  return { center: c, radius: Math.hypot(p[0] - c[0], p[1] - c[1]), startDeg: Math.atan2(p[1] - c[1], p[0] - c[0]) * 180 / Math.PI, sweepDeg: s.params?.sweepDeg ?? 90 };
+}
+export function arcEnd(s: Stroke): Point {
+  if (s.kind === 'arc3') return s.points[2];
+  const { center, radius, startDeg, sweepDeg } = arcOf(s), t = (startDeg + sweepDeg) * Math.PI / 180;
+  return [center[0] + radius * Math.cos(t), center[1] + radius * Math.sin(t)];
+}
 export function segmentCount(s: Stroke): number { return s.kind === 'polygon' ? s.points.length : s.kind === 'line' || s.kind === 'polyline' ? s.points.length - 1 : 0; }
 export function elementIds(draft: SketchDraft): { points: Set<string>; lines: Set<string>; circles: Set<string> } {
   const points = new Set<string>(), lines = new Set<string>(), circles = new Set<string>();
   for (const s of draft.strokes) {
-    if (!CONSTRAINABLE.includes(s.kind)) continue;
+    if (!constrainable(s)) continue;
     if (s.kind === 'circle') { points.add(s.id + ':0'); circles.add(s.id + '/c'); continue; }
+    if (isArc(s)) { for (let i = 0; i < 3; i++) points.add(s.id + ':' + i); circles.add(s.id + '/c'); continue; }
     s.points.forEach((_, i) => points.add(s.id + ':' + i));
     for (let i = 0; i < segmentCount(s); i++) lines.add(s.id + '/e' + i);
   }
@@ -165,7 +179,7 @@ const CONSTRAINT_REFS: Record<SketchConstraint['type'], [string, 'points' | 'lin
   parallel: [['lineA', 'lines'], ['lineB', 'lines']], perpendicular: [['lineA', 'lines'], ['lineB', 'lines']], equal: [['entityA', 'any'], ['entityB', 'any']],
   concentric: [['entityA', 'circles'], ['entityB', 'circles']], tangent: [['entityA', 'any'], ['entityB', 'any']], midpoint: [['pointId', 'points'], ['lineId', 'lines']],
   symmetric: [['pointA', 'points'], ['pointB', 'points'], ['axisLineId', 'lines']], distance: [['pointA', 'points'], ['pointB', 'points']],
-  angle: [['lineA', 'lines'], ['lineB', 'lines']], radius: [['circleId', 'circles']],
+  angle: [['lineA', 'lines'], ['lineB', 'lines']], radius: [['circleId', 'circles']], pointOnCircle: [['pointId', 'points'], ['circleId', 'circles']],
 };
 // Giữ ràng buộc có loại hợp lệ, số hữu hạn và mọi tham chiếu còn tồn tại.
 export function validConstraints(draft: SketchDraft, list: unknown): SketchConstraint[] {

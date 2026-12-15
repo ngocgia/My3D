@@ -1,8 +1,9 @@
-import React, {useRef, useState} from 'react';
-import {Pressable, Text, View, type GestureResponderEvent} from 'react-native';
+import React, {useEffect, useRef, useState} from 'react';
+import {Pressable, Text, TextInput, View, type GestureResponderEvent} from 'react-native';
 import {createEmptySketch, snapSketchPoint} from './cad/sketch';
 import {type Point} from './profiles';
-import {anchorOf, elementAt, linePoints, pointOf, CONSTRAINT_SYMBOLS, type SketchElement} from './sketchConstraints';
+import {describe, elementAt, linePoints, pointOf, type SketchElement} from './sketchConstraints';
+import {elementsOf, isDimension, labelAt, layoutLabels, sketchLabels} from './sketchLabels';
 import {isClosedKind, isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
 type Props = {
@@ -12,6 +13,8 @@ type Props = {
   onMove: (id: string, index: number, point: Point) => void;
   // Chế độ ràng buộc: chạm để chọn phần tử, kéo được mọi điểm.
   constrain?: {picked: SketchElement[]; onPick: (el: SketchElement | null) => void};
+  // Nhãn trên hình: chạm biểu tượng để chọn ràng buộc, chạm số đo để nhập giá trị mới.
+  labels?: {constraintId: string | null; onConstraint: (id: string | null) => void; onMeasure: (key: string) => void; onRemove: (id: string) => void; onValue: (id: string, value: number) => boolean};
   // Công cụ sửa nét (cắt, kéo dài): nhận vị trí chạm và bán kính bắt theo mm.
   // Các vòng của vùng kín đang chọn, tô viền xanh lá.
   highlight?: Point[][];
@@ -34,7 +37,7 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
   return <View style={{position: 'absolute', height: width, width: length, left: ox + (a[0] + b[0]) * unit / 2 - length / 2, top: oy - (a[1] + b[1]) * unit / 2 - width / 2,
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
-export function SketchPad({focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
+export function SketchPad({focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand, labels}: Props) {
   const closedKind = isClosedKind(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
@@ -67,7 +70,15 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
     return [point.x, point.y];
   }
   const shown = draft.strokes.map(s => drag && s.id === drag.id ? {...s, points: s.points.map((p, i) => i === drag.index ? drag.at : p)} : s);
+  const boxes = path || points.length || tapTool || onFreehand || !labels ? [] : layoutLabels(sketchLabels({...draft, strokes: shown}, selected), ([x, y]) => [ox + x * unit, oy - y * unit]);
+  const chosen = labels && draft.constraints?.find(c => c.id === labels.constraintId);
+  const marked = [...(constrain?.picked ?? []), ...(chosen ? elementsOf(chosen) : [])].filter((el, i, all) => all.findIndex(x => x.id === el.id) === i);
+  const value = chosen && isDimension(chosen) ? Number(('valueDeg' in chosen ? chosen.valueDeg : 'valueMm' in chosen ? chosen.valueMm : 0).toFixed(4)) : null;
+  const [typed, setTyped] = useState('');
+  useEffect(() => setTyped(value === null ? '' : String(value).replace('.', ',')), [chosen?.id, value]);
+  const typedValue = typed.trim() ? Number(typed.replace(',', '.')) : NaN;
   return <View style={{position: 'absolute', inset: 0, top: 64, backgroundColor: '#f4f6f9'}}>
+    <View style={{flex: 1}}>
     <View style={{flex: 1, overflow: 'hidden'}} accessibilityLabel="Lưới phác thảo"
       onLayout={({nativeEvent: {layout}}) => resize({width: layout.width, height: layout.height})}
       onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true}
@@ -86,6 +97,9 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
         const s = start.current; start.current = null;
         if (onFreehand) { const raw = ink; setInk([]); if (raw.length > 1) onFreehand(raw); return; }
         const tap = !!s && Math.hypot(e.nativeEvent.locationX - s.x, e.nativeEvent.locationY - s.y) <= 8;
+        const label = tap ? labelAt(boxes, e.nativeEvent.locationX, e.nativeEvent.locationY) : null;
+        if (label && labels) { setDrag(null); if (label.kind === 'measure') labels.onMeasure(label.key); else labels.onConstraint(label.key === labels.constraintId ? null : label.key); return; }
+        if (tap && chosen) labels?.onConstraint(null);
         // Chạm không kéo vào một điểm ở chế độ ràng buộc là để chọn điểm đó.
         if (drag) { const d = drag; setDrag(null); if (!(constrain && tap)) { if (d.at !== draft.strokes.find(x => x.id === d.id)?.points[d.index]) onMove(d.id, d.index, d.at); return; } }
         if (!tap) return;
@@ -116,13 +130,15 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
       })}
       {ink.map((p, i) => i > 0 && <Segment key={'i' + i} a={ink[i - 1]} b={p} ox={ox} oy={oy} unit={unit} color="#7b3fe4" />)}
       {highlight?.map((ring, k) => ring.map((p, i) => <Segment key={'g' + k + '_' + i} a={p} b={ring[(i + 1) % ring.length]} ox={ox} oy={oy} unit={unit} color="#1f9d55" width={4} />))}
-      {constrain?.picked.map(el => {
+      {marked.map(el => {
         if (el.kind === 'line') { const l = linePoints(draft, el.id); return l && <Segment key={el.id} a={l[0]} b={l[1]} ox={ox} oy={oy} unit={unit} color="#f08a24" width={5} />; }
         const p = el.kind === 'point' ? pointOf(draft, el.id) : draft.strokes.find(s => s.id + '/c' === el.id)?.points[1];
         return p && <View key={el.id} style={{position: 'absolute', left: ox + p[0] * unit - 8, top: oy - p[1] * unit - 8, width: 16, height: 16, borderRadius: 8, backgroundColor: '#f08a24'}} />;
       })}
       {draft.locked?.map(id => { const p = pointOf(draft, id); return p && <View key={'k' + id} style={{position: 'absolute', left: ox + p[0] * unit - 5, top: oy - p[1] * unit - 5, width: 10, height: 10, backgroundColor: '#c0392b'}} />; })}
-      {(draft.constraints ?? []).map((k, i) => { const p = anchorOf(draft, k); return p && <Text key={k.id} style={{position: 'absolute', left: ox + p[0] * unit + 6 + (i % 3) * 4, top: oy - p[1] * unit + 4, fontSize: 11, color: '#7a4b00', backgroundColor: '#fff3d6', paddingHorizontal: 3, borderRadius: 3}}>{CONSTRAINT_SYMBOLS[k.type]}</Text>; })}
+      {boxes.map(b => { const on = b.kind === 'constraint' && b.key === labels?.constraintId; return <View key={b.kind + b.key} style={{position: 'absolute', left: b.left, top: b.top, width: b.width, height: b.height, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
+        borderColor: on ? '#f08a24' : b.kind === 'measure' ? '#0b6fe0' : '#e2c88f', backgroundColor: on ? '#f08a24' : b.kind === 'measure' ? '#fff' : '#fff3d6'}}>
+        <Text style={{fontSize: 13, fontWeight: '600', color: on ? '#fff' : b.kind === 'measure' ? '#0b6fe0' : '#7a4b00'}}>{b.text}</Text></View>; })}
       {vertices.map(([x, y], i) => {
         const [u, v] = vertices[(i + 1) % vertices.length];
         return (i < vertices.length - 1 || (!path && closedKind && vertices.length > 2)) &&
@@ -130,6 +146,14 @@ export function SketchPad({focusId, points, add, kind, params, path, draft, sele
       })}
       {points.map(([x, y], i) => <View key={i} style={{position: 'absolute', left: ox + x * unit - 5, top: oy - y * unit - 5, width: 10, height: 10, borderRadius: 5, backgroundColor: '#0763bf'}} />)}
       </View>
+    {chosen && labels && <View style={{position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: '#fff3d6'}}>
+      <Text style={{flex: 1, color: '#7a4b00', fontWeight: '600'}}>{describe(chosen)} • Phần liên quan được tô cam</Text>
+      {value !== null && <TextInput accessibilityLabel="Giá trị kích thước" value={typed} onChangeText={setTyped} keyboardType="numbers-and-punctuation" selectTextOnFocus
+        style={{width: 100, minHeight: 48, borderWidth: 1, borderColor: '#d9b777', borderRadius: 8, paddingHorizontal: 10, color: '#253447', backgroundColor: '#fff'}} />}
+      {value !== null && <Pressable accessibilityRole="button" disabled={!Number.isFinite(typedValue)} onPress={() => labels.onValue(chosen.id, typedValue)} style={{minHeight: 48, justifyContent: 'center', paddingHorizontal: 12, opacity: Number.isFinite(typedValue) ? 1 : .4}}><Text style={{color: '#006bd4', fontWeight: '600'}}>Đổi số</Text></Pressable>}
+      <Pressable accessibilityRole="button" onPress={() => labels.onRemove(chosen.id)} style={{minHeight: 48, justifyContent: 'center', paddingHorizontal: 12}}><Text style={{color: '#b42318', fontWeight: '600'}}>Xóa ràng buộc</Text></Pressable>
+    </View>}
+    </View>
     </View>
     <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10}}>
       <Text style={{flex: 1, color: '#3b5166'}}>{path ? 'Đường dẫn XZ • Bắt đầu từ gốc' : onFreehand ? 'Vẽ tay một nét • Nhấc tay để xem gợi ý nhận dạng' : tapTool ? tapTool.hint : constrain ? 'Chạm để chọn phần tử • Kéo điểm, hình giữ các ràng buộc' : selected && !points.length ? 'Kéo chấm tròn để sửa nét đang chọn • Chạm chỗ trống để bỏ chọn' : hints[kind]}</Text>
