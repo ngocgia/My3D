@@ -2,7 +2,8 @@ import type {ClosedProfile2D} from './cad/sketch.ts';
 export type Point=[number,number];
 export type Shape2D='polygon'|'rectangle'|'circle'|'ellipse';
 export type Outline={kind:Shape2D;points:Point[]};
-export type Section={outline:Outline;z:number};
+// plane: mặt cắt đặt trên mặt phẳng riêng (có thể nghiêng), khi đó bỏ qua z.
+export type Section={outline:Outline;z:number;plane?:import('./cad/schema.ts').PlaneFrame};
 export type Profile=ClosedProfile2D & {oval?:{rx:number;ry:number}};
 
 export function outlinePoints({kind,points}:Outline):Point[]{

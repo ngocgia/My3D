@@ -1,12 +1,15 @@
-import type {Profile} from '../profiles.ts';
+import {makeProfile,type Outline,type Point,type Profile} from '../profiles.ts';
+import {regionOutline,type Contour,type TextRegion} from '../textOutline.ts';
 import { isSimilarity } from '../transformMath.ts';
-import { OcctKernel, TransitionMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
+import { OcctKernel, TransitionMode, SweepMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
 import createOcctWasm from 'occt-wasm/dist/occt-wasm.js';
 import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D } from '../cad/kernelInterface.ts';
 import type { CadFeature, PlaneFrame, TopoRef, Vec3 } from '../cad/schema.ts';
 import type { ClosedProfile2D, Vec2 } from '../cad/sketch.ts';
 
 type Feature<T extends CadFeature['type']> = Extract<CadFeature, { type: T }>;
+// Nét dùng để chia: nét mở (path, curve) hoặc hình kín (outline), tọa độ trên mặt phác thảo.
+export type Cutter = { path?: Point[]; curve?: 'arc' | 'spline'; outline?: Outline; plane?: PlaneFrame };
 type EntityKind = 'face' | 'edge' | 'vertex';
 type Binding = { handle: ShapeHandle; kind: EntityKind; index: number };
 type Body = { handle: ShapeHandle; revision: number; handles: Set<ShapeHandle>; entities: Map<string, Binding>; triangleCount: number };
@@ -334,11 +337,7 @@ export class OcctAdapter implements BrepKernel {
     return this.run('tìm chuỗi cạnh tiếp tuyến', () => {
       const edges = [...this.body(bodyId).entities.values()].filter(e => e.kind === 'edge').sort((a, b) => a.index - b.index);
       if (!edges[edgeIndex]) fail('Không còn cạnh đã chọn.');
-      // Mỗi đầu cạnh: vị trí và hướng đi vào trong cạnh.
-      const ends = edges.map(({ handle }) => {
-        const { first, last } = this.k.curveData(handle);
-        return [[first, 1], [last, -1]].map(([t, sign]) => ({ at: tuple(this.k.curvePointAtParam(handle, t)), into: mul(tuple(this.k.curveTangent(handle, t)), sign) }));
-      });
+      const ends = edges.map(({ handle }) => this.edgeEnds(handle));
       const chain = [edgeIndex], limit = Math.cos(radians(0.5));
       for (const current of chain) for (const a of ends[current]) ends.forEach((other, index) => {
         if (chain.includes(index)) return;
@@ -381,7 +380,22 @@ export class OcctAdapter implements BrepKernel {
       const faces = params.openFaces.map(ref => this.entity(ref, 'face').handle); const shape = scope.own(this.k.shell(this.singleSolid(body, scope), faces, params.outward ? -params.thicknessMm : params.thicknessMm, 1e-6)); return this.commit([{ id: params.bodyId, handle: shape }], scope)[0]; });
   }
   async offsetFace(params: Feature<'offsetFace'>): Promise<TopologyMesh> {
-    return this.run('dịch mặt', scope => { finite(params.distanceMm, 'Khoảng dịch'); const selected = this.sameBody(params.faces, 'face'); const shape = scope.own(this.k.offsetFaces(this.singleSolid(selected.body, scope), selected.handles, params.distanceMm, 1e-6)); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
+    return this.run('dịch mặt', scope => { finite(params.distanceMm, 'Khoảng dịch'); const selected = this.sameBody(params.faces, 'face'); const solid = this.singleSolid(selected.body, scope); const shape = this.pushRegion(solid, selected.handles, params.distanceMm, scope) ?? scope.own(this.k.offsetFaces(solid, selected.handles, params.distanceMm, 1e-6)); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
+  }
+  // Vùng phẳng sinh ra từ phép chia mặt: phép dịch mặt của nhân kéo theo cả vùng đồng phẳng kề bên, nên kéo riêng bằng lăng trụ.
+  private pushRegion(solid: ShapeHandle, faces: ShapeHandle[], distance: number, scope: Scope): ShapeHandle | undefined {
+    const face = faces[0], own = this.k.surfaceData(face);
+    if (faces.length !== 1 || own.kind !== 'plane') return undefined;
+    const n = normalize(tuple(own.normal)), origin = tuple(own.location);
+    const split = this.k.adjacentFaces(solid, face).map(h => scope.own(h)).some(h => {
+      const data = this.k.surfaceData(h);
+      return data.kind === 'plane' && Math.abs(dot(normalize(tuple(data.normal)), n)) > 1 - 1e-9 && Math.abs(dot(add(tuple(data.location), mul(origin, -1)), n)) < 1e-6;
+    });
+    if (!split) return undefined;
+    const prism = scope.own(this.k.extrude(face, ...mul(n, this.k.shapeOrientation(face) === 'reversed' ? -distance : distance)));
+    const shape = scope.own(distance > 0 ? this.k.fuse(solid, prism) : this.k.cut(solid, prism));
+    if (this.k.subShapeCount(shape, 'solid') !== 1 || !this.k.isValid(shape)) fail('Không kéo riêng được vùng mặt này.');
+    return shape;
   }
   async draft(params: Feature<'draft'>): Promise<TopologyMesh> {
     return this.run('tạo độ dốc', scope => { const selected = this.sameBody(params.faces, 'face'); const direction = normalize(params.pullDirection); const angle = radians(params.angleDeg); if (Math.abs(angle) >= Math.PI / 2) fail('Góc dốc phải nhỏ hơn 90 độ.'); const shape = scope.own(this.k.draft(this.singleSolid(selected.body, scope), selected.handles, angle, occt(direction), { origin: occt(vector(params.neutralOrigin)), normal: occt(direction) })); return this.commit([{ id: selected.id, handle: shape }], scope)[0]; });
@@ -425,22 +439,229 @@ export class OcctAdapter implements BrepKernel {
     return this.run('tách khối', scope => { const frame = this.frame(params.plane); const source = this.body(params.bodyId).handle; const positiveHalf = scope.own(this.k.halfSpace(occt(frame.origin), occt(frame.z))); const shapes = [scope.own(this.k.common(source, positiveHalf))]; if (params.keepBoth) shapes.push(scope.own(this.k.cut(source, positiveHalf)));
       if (shapes.some(shape => !this.k.subShapeCount(shape, 'solid'))) fail('Mặt phẳng không cắt qua vật thể để tạo các phần đặc.'); return this.commit(shapes.map((handle, index) => ({ id: `${params.id}:body:${index}`, handle })), scope, [params.bodyId]); });
   }
-  async sweep(params: Feature<'sweep'>, profile?:Profile, path?:Vec3[]):Promise<TopologyMesh[]>{
+  // Mặt cắt dựng từ nét vẽ: kéo nét theo pháp tuyến mặt phác thảo về cả hai phía, dài hơn vật thể.
+  private cutterSheet(cutter:Cutter,reach:number,scope:Scope){
+    const plane=cutter.plane??{origin:[0,0,0],normal:[0,0,1],xAxis:[1,0,0]} as PlaneFrame,frame=this.frame(plane);
+    let wire:ShapeHandle;
+    if(cutter.outline)wire=this.sectionWire(makeProfile(cutter.outline,'cat'),plane,scope);
+    else{
+      const pts=(cutter.path??[]).map(([u,v])=>add(frame.origin,add(mul(frame.x,u),mul(frame.y,v))));
+      if(pts.length<2||pts.length>64||pts.some((p,i)=>i>0&&Math.hypot(...add(p,mul(pts[i-1],-1)))<1e-6))fail('Nét chia cần từ 2 đến 64 điểm, không có hai điểm liền nhau trùng nhau.');
+      wire=scope.own(this.k.makeWire(this.pathEdges(pts,cutter.curve,scope)));
+    }
+    const far=reach+Math.hypot(...frame.origin);
+    return scope.own(this.k.extrude(scope.own(this.k.translate(wire,...mul(frame.z,-far))),...mul(frame.z,2*far)));
+  }
+  private pathEdges(path:Vec3[],curve:'arc'|'spline'|undefined,scope:Scope){
+    if(curve==='arc'&&path.length!==3)fail('Cung tròn cần đúng ba điểm.');
+    return curve==='arc'?[scope.own(this.k.makeArcEdge(occt(path[0]),occt(path[1]),occt(path[2])))]
+      :curve==='spline'?[scope.own(this.k.interpolatePoints(path.map(occt),false))]
+      :path.slice(1).map((q,i)=>scope.own(this.k.makeLineEdge(occt(path[i]),occt(q))));
+  }
+  private reachOf(handle:ShapeHandle){
+    const b=this.k.getBoundingBox(handle,{precise:true,useTriangulation:false});
+    return Math.hypot(Math.max(Math.abs(b.xmin),Math.abs(b.xmax)),Math.max(Math.abs(b.ymin),Math.abs(b.ymax)),Math.max(Math.abs(b.zmin),Math.abs(b.zmax)))+10;
+  }
+  private solidsOf(handle:ShapeHandle,scope:Scope){return this.k.getSubShapes(handle,'solid').map(h=>scope.own(h))}
+  // Chia các mặt đã chọn bằng nét vẽ chiếu theo pháp tuyến phác thảo; khối vẫn là một, thể tích không đổi.
+  async splitFace(params:{faces:TopoRef[];cutter:Cutter}):Promise<TopologyMesh>{
+    return this.run('chia mặt',scope=>{
+      const selected=this.sameBody(params.faces,'face'),solid=this.singleSolid(selected.body,scope);
+      const sheet=this.cutterSheet(params.cutter,this.reachOf(solid),scope);
+      const faces=this.k.getSubShapes(solid,'face').map(h=>scope.own(h)),before=Math.abs(this.k.getVolume(solid));
+      const pieces=faces.flatMap(face=>{
+        if(!selected.handles.some(h=>this.k.isSame(h,face)))return [face];
+        const parts=this.k.getSubShapes(scope.own(this.k.split(face,[sheet])),'face').map(h=>scope.own(h));
+        if(parts.length<2)fail('Nét vẽ chưa chia được mặt đã chọn. Nét phải cắt ngang hết mặt hoặc là hình kín nằm trong mặt.');
+        return parts;
+      });
+      const shape=scope.own(this.k.sewAndSolidify(pieces,1e-6));
+      if(this.k.subShapeCount(shape,'solid')!==1||!this.k.isValid(shape)||Math.abs(Math.abs(this.k.getVolume(shape))-before)>before*1e-6)fail('Không ghép lại được khối kín sau khi chia mặt.');
+      return this.commit([{id:selected.id,handle:shape}],scope)[0];
+    });
+  }
+  // Chia khối bằng nét vẽ kéo dài hoặc bằng một mặt (phẳng hay cong) của vật thể khác.
+  async splitBy(params:{id:string;bodyId:string;cutter?:Cutter;tool?:TopoRef}):Promise<TopologyMesh[]>{
+    return this.run('chia khối',scope=>{
+      const source=this.body(params.bodyId).handle,before=Math.abs(this.k.getVolume(source));
+      const sheet=params.tool?this.entity(params.tool,'face').handle:params.cutter?this.cutterSheet(params.cutter,this.reachOf(source),scope):fail('Hãy chọn nét hoặc mặt để chia khối.');
+      const parts=this.solidsOf(scope.own(this.k.split(source,[sheet])),scope);
+      if(parts.length<=this.k.subShapeCount(source,'solid'))fail('Nét hoặc mặt chia chưa cắt ngang hết vật thể.');
+      if(parts.length>16)fail('Kết quả có quá nhiều phần rời. Hãy dùng nét chia đơn giản hơn.');
+      if(Math.abs(parts.reduce((sum,h)=>sum+Math.abs(this.k.getVolume(h)),0)-before)>before*1e-5)fail('Tổng thể tích các phần không khớp vật thể ban đầu.');
+      return this.commit(parts.map((handle,i)=>({id:`${params.id}:body:${i}`,handle})),scope,[params.bodyId]);
+    });
+  }
+  // Kéo dài hoặc cắt gọn một mặt phẳng tới mặt đích. Thành bên được kéo theo pháp tuyến của mặt.
+  async replaceFace(params:{face:TopoRef;target:TopoRef}):Promise<TopologyMesh>{
+    return this.run('thay mặt',scope=>{
+      const selected=this.sameBody([params.face],'face'),solid=this.singleSolid(selected.body,scope),face=selected.handles[0],target=this.entity(params.target,'face').handle;
+      const own=this.k.surfaceData(face);if(own.kind!=='plane')return fail('Chỉ thay được mặt phẳng. Mặt đích có thể là mặt cong.');
+      const n=mul(normalize(tuple(own.normal)),this.k.shapeOrientation(face)==='reversed'?-1:1),reach=2*(this.reachOf(solid)+this.reachOf(target));
+      const up=scope.own(this.k.extrude(face,...mul(n,reach))),down=scope.own(this.k.extrude(face,...mul(n,-reach)));
+      const data=this.k.surfaceData(target);
+      let shape=solid;const volume=(h:ShapeHandle)=>Math.abs(this.k.getVolume(h));
+      if(data.kind==='plane'){
+        let m=normalize(tuple(data.normal));if(dot(m,n)<0)m=mul(m,-1);
+        if(dot(m,n)<.05)fail('Mặt đích gần như vuông góc với mặt cần thay.');
+        const at=tuple(this.k.getSurfaceCenterOfMass(target)),above=scope.own(this.k.halfSpace(occt(at),occt(m)));
+        const extra=scope.own(this.k.cut(up,above)),waste=scope.own(this.k.common(down,above));
+        if(volume(extra)>1e-9)shape=scope.own(this.k.fuse(shape,extra));
+        if(volume(waste)>1e-9)shape=scope.own(this.k.cut(shape,waste));
+      }else{
+        // Mặt cong: lăng trụ dựng từ mặt gốc phải bị mặt đích cắt ngang hết, phần sát mặt gốc là phần thêm vào hoặc bỏ đi.
+        const area=this.k.getSurfaceArea(face),centre=tuple(this.k.getSurfaceCenterOfMass(face));
+        const near=(prism:ShapeHandle)=>{
+          const parts=this.solidsOf(scope.own(this.k.split(prism,[target])),scope);
+          // Mặt đích khép kín có thể cắt lăng trụ nhiều lần; lấy phần còn giữ nguyên vẹn mặt gốc.
+          return parts.length<2?undefined:parts.find(part=>this.k.getSubShapes(part,'face').map(h=>scope.own(h)).some(h=>
+            Math.abs(this.k.getSurfaceArea(h)-area)<area*1e-6&&Math.hypot(...add(tuple(this.k.getSurfaceCenterOfMass(h)),mul(centre,-1)))<1e-5));
+        };
+        const extra=near(up),waste=extra?undefined:near(down);
+        if(!extra&&!waste)fail('Mặt đích cong phải phủ hết mặt cần thay và nằm hẳn về một phía.');
+        shape=scope.own(extra?this.k.fuse(shape,extra):this.k.cut(shape,waste!));
+      }
+      if(shape===solid)fail('Mặt đã nằm trên mặt đích, không có gì thay đổi.');
+      if(!this.k.subShapeCount(shape,'solid'))fail('Mặt đích cắt bỏ toàn bộ vật thể.');
+      if(this.k.subShapeCount(shape,'solid')!==1||!this.k.isValid(shape))fail('Không tạo được khối kín sau khi thay mặt.');
+      return this.commit([{id:selected.id,handle:shape}],scope)[0];
+    });
+  }
+  // Đùn chữ: mỗi vùng giữ đường cong bậc hai của phông và các lỗ bên trong; cả dòng chữ là một vật thể.
+  async text(params:Feature<'extrude'>,plane:PlaneFrame,regions:TextRegion[]):Promise<TopologyMesh[]>{
+    return this.run('tạo chữ',scope=>{
+      finite(params.distanceMm,'Chiều dày chữ');if(Math.abs(params.distanceMm)<1e-6)fail('Chiều dày chữ phải khác 0.');
+      const frame=this.frame(plane),at=([u,v]:readonly [number,number])=>occt(add(frame.origin,add(mul(frame.x,u),mul(frame.y,v))));
+      const wire=(c:Contour)=>{
+        const edges:ShapeHandle[]=[],gap=(a:readonly [number,number],b:readonly [number,number])=>Math.hypot(a[0]-b[0],a[1]-b[1])>1e-7;let from=c.start;
+        for(const {to,via} of c.segments){
+          if(gap(from,to))edges.push(scope.own(via?this.k.makeBezierEdge([at(from),at(via),at(to)]):this.k.makeLineEdge(at(from),at(to))));
+          from=to;
+        }
+        if(gap(from,c.start))edges.push(scope.own(this.k.makeLineEdge(at(from),at(c.start))));
+        return scope.own(this.k.makeWire(edges));
+      };
+      const solids=regions.map(r=>{
+        let face=scope.own(this.k.makeFace(wire(r.outer)));
+        if(r.holes.length)face=scope.own(this.k.addHolesInFace(face,r.holes.map(wire)));
+        return scope.own(this.k.extrude(face,...mul(frame.z,params.distanceMm)));
+      });
+      // Các nét không chạm nhau chỉ cần gom lại; chỉ hợp những vùng có hộp bao chồng lên nhau.
+      const boxes=regions.map(r=>{const p=regionOutline(r);return [Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))]});
+      const groups:number[][]=[];
+      boxes.forEach((b,i)=>{
+        const hit=groups.filter(g=>g.some(j=>{const c=boxes[j];return b[0]<=c[2]&&c[0]<=b[2]&&b[1]<=c[3]&&c[1]<=b[3]}));
+        for(const g of hit)groups.splice(groups.indexOf(g),1);
+        groups.push([...hit.flat(),i]);
+      });
+      const parts=groups.map(g=>g.length===1?solids[g[0]]:scope.own(this.k.fuseAll(g.map(i=>solids[i]))));
+      const shape=parts.length===1?parts[0]:scope.own(this.k.makeCompound(parts));
+      if(!this.k.subShapeCount(shape,'solid'))fail('Không dựng được khối chữ hợp lệ.');
+      return this.modelingResults(params,[shape],scope);
+    });
+  }
+  // Hai đầu của một cạnh: vị trí và hướng đi vào trong cạnh.
+  private edgeEnds(handle:ShapeHandle){
+    const {first,last}=this.k.curveData(handle);
+    return ([[first,1],[last,-1]] as const).map(([t,sign])=>({at:tuple(this.k.curvePointAtParam(handle,t)),into:mul(tuple(this.k.curveTangent(handle,t)),sign)}));
+  }
+  // Xếp các cạnh thành một chuỗi nối đuôi nhau; báo khi chuỗi bị đứt hoặc rẽ nhánh.
+  private orderChain(handles:ShapeHandle[]){
+    const list=handles.map(handle=>({handle,ends:this.edgeEnds(handle)}));
+    const same=(a:Vec3,b:Vec3)=>Math.hypot(...add(a,mul(b,-1)))<1e-5;
+    const degree=(at:Vec3)=>list.reduce((n,e)=>n+e.ends.filter(x=>same(x.at,at)).length,0);
+    if(list.some(e=>e.ends.some(x=>degree(x.at)>2)))fail('Các cạnh đã chọn rẽ nhánh, không tạo thành một đường dẫn.');
+    const open=list.flatMap(e=>e.ends.map((x,i)=>({e,i}))).find(({e,i})=>degree(e.ends[i].at)===1);
+    const start=open??{e:list[0],i:0},ordered=[start.e.handle],rest=new Set(list);rest.delete(start.e);
+    let tail=start.e.ends[1-start.i].at;
+    while(rest.size){
+      const next=[...rest].find(e=>e.ends.some(x=>same(x.at,tail)));
+      if(!next)return fail('Chuỗi cạnh bị đứt. Hãy chọn các cạnh nối tiếp nhau.');
+      rest.delete(next);ordered.push(next.handle);
+      tail=next.ends[same(next.ends[0].at,tail)?1:0].at;
+    }
+    return {edges:ordered,start:start.e.ends[start.i]};
+  }
+  // curve: đường dẫn cong trơn (cung qua ba điểm hoặc đường cong qua mọi điểm); edges: đường dẫn là chuỗi cạnh vật thể.
+  async sweep(params: Feature<'sweep'>, profile?:Profile, path?:Vec3[], curve?:'arc'|'spline', spineEdges?:TopoRef[]):Promise<TopologyMesh[]>{
     if(!profile||!path)return fail('Hãy chọn biên dạng và đường dẫn.','INVALID_INPUT');
     return this.run('quét theo đường dẫn',scope=>{
-      if(path.length<2||path.length>64||profile.holes.length)fail('Cần đường dẫn từ 2 đến 64 điểm và biên dạng không có lỗ.');
-      const edges=path.slice(1).map((q,i)=>{
-        const p=vector(path[i]);vector(q);
-        if(Math.hypot(...add(p,mul(q,-1)))<1e-6)fail('Hai điểm liên tiếp trên đường dẫn bị trùng.');
-        return scope.own(this.k.makeLineEdge(occt(p),occt(q)));
-      });
-      const normal=normalize(add(path[1],mul(path[0],-1)));
+      if(profile.holes.length)fail('Hãy chọn biên dạng không có lỗ.');
+      let edges:ShapeHandle[],origin:Vec3,direction:Vec3;
+      if(spineEdges){
+        if(!spineEdges.length||spineEdges.length>64)fail('Cần từ 1 đến 64 cạnh làm đường dẫn.');
+        const chain=this.orderChain(this.sameBody(spineEdges,'edge').handles);
+        edges=chain.edges;origin=chain.start.at;direction=chain.start.into;
+      }else{
+        if(path.length<2||path.length>64)fail('Cần đường dẫn từ 2 đến 64 điểm.');
+        path.forEach((q,i)=>{vector(q);if(i&&Math.hypot(...add(path[i-1],mul(q,-1)))<1e-6)fail('Hai điểm liên tiếp trên đường dẫn bị trùng.')});
+        edges=this.pathEdges(path,curve,scope);
+        origin=path[0];
+        direction=curve?this.edgeEnds(edges[0])[0].into:add(path[1],mul(path[0],-1));
+      }
+      const normal=normalize(direction);
       const xAxis:Vec3=Math.abs(normal[0])>.98?[0,1,0]:[1,0,0];
-      const wire=this.sectionWire(profile,{origin:path[0],normal,xAxis},scope);
+      const wire=this.sectionWire(profile,{origin,normal,xAxis},scope);
       const spine=scope.own(this.k.makeWire(edges));
       const solid=scope.own(this.k.sweep(wire,spine,TransitionMode.RightCorner));
       if(!this.k.subShapeCount(solid,'solid'))fail('Đường dẫn không tạo được khối kín.');
       return this.modelingResults(params,[solid],scope);
+    });
+  }
+  // Quay tạo hình xoắn ốc: biên dạng nằm trên mặt chứa trục, vừa quay vừa tiến một bước mỗi vòng.
+  async helix(params:Feature<'revolve'>,plane:PlaneFrame,profile:Profile,pitch:number,turns:number,left:boolean):Promise<TopologyMesh[]>{
+    return this.run('quay xoắn ốc',scope=>{
+      positive(pitch,'Bước xoắn');positive(turns,'Số vòng');if(turns>60)fail('Số vòng xoắn tối đa là 60.');
+      if(profile.holes.length)fail('Hãy chọn biên dạng không có lỗ.');
+      const us=profile.oval?[profile.centroid.x-profile.oval.rx]:profile.outer.map(p=>p.x);
+      const vs=profile.oval?[profile.centroid.y-profile.oval.ry,profile.centroid.y+profile.oval.ry]:profile.outer.map(p=>p.y);
+      if(Math.min(...us)<=1e-6)fail('Biên dạng phải nằm hẳn về phía X dương, không chạm trục quay.');
+      if(pitch<=Math.max(...vs)-Math.min(...vs)+1e-6)fail('Bước xoắn phải lớn hơn chiều cao biên dạng để các vòng không chồng lên nhau.');
+      const solid=this.helixSolid(this.sectionWire(profile,plane,scope),this.frame(plane),profile.centroid.x,profile.centroid.y,pitch,turns,left,scope);
+      return this.modelingResults(params,[solid],scope);
+    });
+  }
+  // Trục xoắn là trục Y của mặt chứa biên dạng. Chiều trái dựng bằng cách lấy đối xứng qua chính mặt đó.
+  private helixSolid(section:ShapeHandle,frame:{origin:Vec3;x:Vec3;y:Vec3;z:Vec3},radius:number,start:number,pitch:number,turns:number,left:boolean,scope:Scope){
+    // Đường xoắn của nhân xuất phát tại hướng X do nhân tự chọn, nên dựng quanh trục Z chuẩn rồi đưa về đúng hệ trục.
+    const raw=scope.own(this.k.makeHelixWire(occt([0,0,0]),occt([0,0,1]),pitch,pitch*turns,radius));
+    const o=add(frame.origin,mul(frame.y,start)),side=cross(frame.y,frame.x);
+    const spine=scope.own(this.k.transform(raw,[frame.x[0],side[0],frame.y[0],o[0],frame.x[1],side[1],frame.y[1],o[1],frame.x[2],side[2],frame.y[2],o[2]]));
+    let solid=scope.own(this.k.sweepOriented(section,spine,SweepMode.FixedUp,occt(frame.y)));
+    if(!this.k.subShapeCount(solid,'solid')||!this.k.isValid(solid))fail('Không tạo được khối xoắn kín. Hãy tăng bước hoặc thu nhỏ biên dạng.');
+    if(left)solid=scope.own(this.k.mirror(solid,occt(frame.origin),occt(frame.z)));
+    return solid;
+  }
+  // Cắt ren tam giác 60° trên mặt trụ. from, to: khoảng ren dọc trục, dao không cắt ra ngoài khoảng này; inner: ren trong lỗ.
+  // Ren bắt đầu và kết thúc đột ngột tại hai mút, chưa có đoạn thoát dao.
+  async thread(params:{bodyId:string;axis:{origin:Vec3;direction:Vec3};radius:number;inner:boolean;from:number;to:number;pitch:number;depth:number;left:boolean}):Promise<TopologyMesh>{
+    return this.run('tạo ren',scope=>{
+      const {pitch,depth,radius,inner}=params;positive(pitch,'Bước ren');positive(depth,'Chiều sâu ren');
+      const length=params.to-params.from,turns=length/pitch+2;
+      if(!(turns>=2.5))fail('Chiều dài ren phải từ nửa bước trở lên.');
+      if(turns>62)fail('Ren tối đa 60 vòng để phù hợp với thiết bị. Hãy tăng bước hoặc giảm chiều dài.');
+      const slope=Math.tan(Math.PI/6),clear=pitch*.02,mouth=pitch*7/16,root=mouth-depth*slope;
+      if(root<pitch*.02)fail('Ren quá sâu so với bước. Chiều sâu tối đa khoảng 0,72 lần bước.');
+      if(!inner&&depth>=radius*.9)fail('Ren quá sâu so với bán kính trụ.');
+      const y=normalize(params.axis.direction),x=normalize(Math.abs(y[0])<.9?add([1,0,0],mul(y,-y[0])):add([0,1,0],mul(y,-y[1]))),z=cross(x,y);
+      const origin=vector(params.axis.origin),out=inner?1:-1,source=this.body(params.bodyId).handle;
+      const before=Math.abs(this.k.getVolume(source)),solids=this.k.subShapeCount(source,'solid');
+      // Thể tích rãnh tính theo tiết diện và trọng tâm, dùng để phát hiện phép trừ của nhân trả về kết quả sai.
+      const centroid=depth*(mouth+2*root)/(3*(mouth+root)),expected=(mouth+root)*depth*2*Math.PI*(radius+out*centroid)*length/pitch;
+      const slab=scope.own(this.k.extrude(scope.own(this.k.makeFace(scope.own(this.k.makeWire([scope.own(this.k.makeCircleEdge(occt(add(origin,mul(y,params.from))),occt(y),radius+depth+pitch))])))),...mul(y,length)));
+      for(const angle of [0,1.1,2.3]){
+        const u=add(mul(x,Math.cos(angle)),mul(z,Math.sin(angle))),frame={origin,x:u,y,z:cross(u,y)};
+        const at=(r:number,h:number)=>occt(add(origin,add(mul(u,radius+r),mul(y,params.from-pitch+h))));
+        const corners=[at(-out*clear,-mouth-clear*slope),at(-out*clear,mouth+clear*slope),at(out*depth,root),at(out*depth,-root)];
+        const section=scope.own(this.k.makeWire(corners.map((p,i)=>scope.own(this.k.makeLineEdge(p,corners[(i+1)%4])))));
+        const tool=scope.own(this.k.common(this.helixSolid(section,frame,radius,params.from-pitch,pitch,turns,params.left,scope),slab));
+        const shape=scope.own(this.k.cut(source,tool)),removed=before-Math.abs(this.k.getVolume(shape));
+        if(this.k.subShapeCount(shape,'solid')!==solids||!this.k.isValid(shape)||removed<expected*.01)continue;
+        // Mặt trụ có rãnh hoặc lỗ cắt ngang thì thể tích lệch công thức, khi đó đối chiếu với phần giao của dao và vật thể.
+        if(Math.abs(removed/expected-1)>.03&&Math.abs(Math.abs(this.k.getVolume(scope.own(this.k.common(source,tool))))-removed)>removed*.01)continue;
+        return this.commit([{id:params.bodyId,handle:shape}],scope)[0];
+      }
+      return fail('Không cắt được ren trên mặt trụ này. Hãy đổi bước, chiều sâu hoặc chiều dài ren.');
     });
   }
   async loft(params:Feature<'loft'>, sections?:{plane:PlaneFrame;profile:Profile}[],ruled=false):Promise<TopologyMesh[]>{
