@@ -61,3 +61,6 @@ export function textRegions(text: string, size: number, at: Point = [0, 0]): Tex
 }
 // Đường bao lấy mẫu của một vùng, dùng để xét hộp bao và đo kích thước.
 export const regionOutline = (r: TextRegion): Point[] => flat(r.outer);
+// Phông có đủ ký tự này không, và bề rộng một dòng chữ theo chiều cao chữ in hoa.
+export const hasGlyph = (c: string) => !!glyphs[c];
+export const textWidth = (text: string, size: number) => [...text.normalize('NFC')].reduce((n, c) => n + (glyphs[c]?.[0] ?? 0), 0) * size / CAP;

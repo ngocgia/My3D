@@ -8,7 +8,7 @@ import { readSignature, refProblem, targetSignature, type TopoSig } from './topo
 
 export type V3 = [number, number, number];
 export type MeasureKind = 'body' | 'face' | 'edge' | 'vertex';
-// count: số đỉnh của khối lúc chọn, để biết chỉ số đỉnh còn dùng được sau khi dựng lại.
+// count: số đỉnh, cạnh hoặc mặt của khối lúc chọn, để biết chỉ số còn dùng được sau khi dựng lại.
 export type MeasureRef = { bodyId: string; kind: MeasureKind; index: number; sig?: TopoSig; count?: number };
 export type MeasureItem = { key: string; label: string; unit: 'length' | 'angle' | 'area' | 'volume'; value: number; line?: [V3, V3] };
 export type Pin = { id: string; key: string; a: MeasureRef; b?: MeasureRef };
@@ -61,7 +61,7 @@ export function measureRef(b: Body, kind: MeasureKind, index: number): MeasureRe
   if (kind === 'body') return { bodyId: b.bodyId, kind, index: -1 };
   if (kind === 'vertex') return { bodyId: b.bodyId, kind, index, count: b.vertices.length };
   const sig = targetSignature(b as TopologyMesh, kind, index);
-  return { bodyId: b.bodyId, kind, index, ...(sig ? { sig } : {}) };
+  return { bodyId: b.bodyId, kind, index, count: (kind === 'face' ? b.faces : b.edges).length, ...(sig ? { sig } : {}) };
 }
 // Tìm lại đối tượng trong mô hình hiện tại; trả null khi không chắc chắn, không âm thầm đổi đích.
 export function locate(bodies: Body[], ref: MeasureRef): { body: Body; ref: MeasureRef } | null {
@@ -72,7 +72,11 @@ export function locate(bodies: Body[], ref: MeasureRef): { body: Body; ref: Meas
   if (!(ref.kind === 'face' ? body.faces : body.edges)[ref.index]) return null;
   // Kích thước của chính đối tượng được phép đổi: số đo phải cập nhật theo, chỉ cần đúng loại, hướng và vị trí.
   const sig = ref.sig && (({ measure: _m, ...rest }) => rest)(ref.sig);
-  return refProblem(body as TopologyMesh, ref.kind, ref.index, sig) ? null : { body, ref };
+  const fits = (s?: TopoSig) => !refProblem(body as TopologyMesh, ref.kind as 'face' | 'edge', ref.index, s);
+  if (fits(sig)) return { body, ref };
+  // Đổi kích thước khối làm lệch vị trí tương đối của lỗ; số cạnh, số mặt không đổi nghĩa là cấu trúc còn nguyên, chỉ cần khớp loại và hướng.
+  const same = ref.count === (ref.kind === 'face' ? body.faces : body.edges).length;
+  return same && sig && fits((({ relPos: _p, ...rest }) => rest)(sig)) ? { body, ref } : null;
 }
 
 function single(b: Body, ref: MeasureRef): MeasureItem[] {

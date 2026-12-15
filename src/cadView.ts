@@ -13,6 +13,8 @@ import { createGizmo, createPushArrow, toWorld } from './gizmo';
 import { avoidCircle, boxLabels, fmtMm, labelsFor, placeApart, type DimLabel } from './dimLabels';
 import { labelPoint, lengthText, locate, measure, measureRef, pinText, totals, UNITS, type MeasureItem, type MeasureRef, type Pin } from './measure';
 import type { LengthUnit } from './cad/units';
+import type { ProjectedDrawing2D } from './cad/kernelInterface';
+import { lostRefs, snapRefs, snapsOf, type ViewData, type ViewSource } from './drawingViews';
 import { matrixOf, type Xform } from './transformMath';
 import { draggedValue, handlesOf, placement, resized, type HandleKey, type Primitive, type ResizeHandle } from './primitiveHandles';
 import { targetSignature } from './topoRef';
@@ -473,12 +475,18 @@ export function cadView(group:THREE.Group,send:(msg:object)=>void,draw:()=>void,
         send(edge?{type:'cadProjected',points:projectPoints(plane,edge.points)}:{type:'cadProjected',error:'Hãy chọn một cạnh để chiếu.'});
       }
       if(msg.type==='cadDrawing'){
-        const ids=msg.id?[msg.id]:bodies.map(b=>b.bodyId);
-        const views=[];
-        for(const [direction,up] of [[[0,-1,0],[0,0,1]],[[0,0,1],[0,1,0]],[[1,0,0],[0,0,1]]]){
-          views.push(await bridge.call('projectView2D',[ids,direction,up]));
+        // Mỗi hình lỗi riêng thì báo riêng, các hình còn lại vẫn lập được.
+        const views:Record<string,ViewData|{error:string}>={};
+        for(const [key,source] of Object.entries(msg.sources as Record<string,ViewSource>)){
+          const ids=bodies.filter(b=>!source.body||b.bodyId===source.body).map(b=>b.bodyId);
+          try{
+            if(!ids.length)throw Error('Khối của hình chiếu không còn trong mô hình.');
+            const args:unknown[]=[ids,source.direction,source.up];if(source.cut!==undefined)args.push(source.cut);
+            views[key]={drawing:await bridge.call<ProjectedDrawing2D>('projectView2D',args),snaps:snapsOf(bodies,source)};
+          }catch(e){views[key]={error:e instanceof Error?e.message:'Không chiếu được hình.'}}
         }
-        send({type:'drawingReady',views});
+        const lists=Object.values(views).flatMap(v=>'snaps' in v?[v.snaps]:[]);
+        send({type:'drawingReady',views,refs:snapRefs(bodies,lists),lost:lostRefs(bodies,Array.isArray(msg.refs)?msg.refs:[])});
       }
       if(msg.type==='cadExport'){
         const bytes=await bridge.call<Uint8Array>('exportFormat',[bodies.map(b=>b.bodyId),msg.format]);

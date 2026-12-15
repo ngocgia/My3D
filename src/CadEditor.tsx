@@ -1,5 +1,5 @@
 import {DrawingPreview} from './DrawingPreview';
-import type {ProjectedDrawing2D} from './cad/kernelInterface';
+import {newDrawing,newSheet,refsOf,sourcesOf,MAX_SHEETS,type DrawingDoc,type Projections} from './sheets';
 import {makeProfile,type Point,type Section,type Outline} from './profiles';
 import {routeOf,type SweepRoute} from './sweepPath';
 import {isClosedKind,emptyDraft,addStroke,removeStroke,movePoint,toggleConstruction,setLineLength,arcByRadius,setRegularSides,setArcSweep,setSlot,strokeLength,profileOf,pathOf,isComplete,maxPoints,STROKE_LABELS,type StrokeParams,type SketchDraft,type StrokeKind} from './sketchDoc';
@@ -82,7 +82,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [probe,setProbe]=useState<{a?:MeasureRef;b?:MeasureRef}>({});
  const [measured,setMeasured]=useState<{items:MeasureItem[];message:string;pins:{id:string;text?:string;label?:string;lost?:boolean}[]}>({items:[],message:'',pins:[]});
  useEffect(()=>{post({type:'section',...cut})},[cut]);
- const [views,setViews]=useState<ProjectedDrawing2D[]>();
+ // Bản vẽ đang mở: trang bắt đầu và các hình nhân đã chiếu. Mỗi lần mở đều chiếu lại từ mô hình hiện tại.
+ const [drawing,setDrawing]=useState<{doc:DrawingDoc;page:number;data?:Projections}>();
  const [status,statusTo]=useState('Đang chuẩn bị không gian CAD…');
  const [progress,progressTo]=useState(0);
  const [busy,lock]=useState(true), [lost,fail]=useState(false);
@@ -339,7 +340,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
          {const list=(m.points as Point[]).slice(0,256),id='p'+Date.now().toString(36);
           if(updateDraft(d=>addStroke(d,{id,kind:list.length===2?'line':'polyline',points:list}))){setStrokeId(id);setTab(1);statusTo('Đã chiếu cạnh thành nét phác thảo')}}
          break;
-       case 'drawingReady':setViews(m.views);lock(false);statusTo('Đã lập bản vẽ 2D');break;
+       case 'drawingReady':setDrawing(d=>d&&{...d,data:{views:{...d.data?.views,...m.views},refs:{...d.data?.refs,...m.refs},lost:m.lost}});lock(false);statusTo('Đã lập bản vẽ 2D');break;
        case 'fileStart':transfer.current={bytes:new BinaryReceiver(m.length),ext:m.format};break;
        case 'fileChunk':{
          const t=transfer.current;
@@ -656,8 +657,14 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    if(extrudeEnd==='until'&&untilFace)return {...taper,until:{bodyId:untilFace.bodyId,index:untilFace.index,...(untilFace.ref?{ref:untilFace.ref}:{})}};
    return {};
  }
+ // id: mở trang dành riêng cho một khối, thêm trang mới khi chưa có.
  function projectDrawing(id?:string){
-   lock(true);statusTo('Đang tính nét thấy và nét khuất…');post({type:'cadDrawing',id});
+   let doc=items.drawing??newDrawing(projectName,id),page=id?doc.sheets.findIndex(s=>s.body===id):0;
+   if(page<0){
+     if(doc.sheets.length>=MAX_SHEETS){Alert.alert('Bản vẽ','Đã đủ '+MAX_SHEETS+' trang.');return}
+     page=doc.sheets.length;doc={...doc,sheets:[...doc.sheets,newSheet('t'+Date.now().toString(36),bodies.find(b=>b.bodyId===id)?.name??'Trang '+(page+1),id)]};
+   }
+   setDrawing({doc,page});lock(true);statusTo('Đang tính nét thấy và nét khuất…');post({type:'cadDrawing',sources:sourcesOf(doc),refs:refsOf(doc)});
  }
  async function importCad(){
    try{
@@ -1472,9 +1479,9 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </>}
  {tab===7&&<>
  <Text style={s.title}>Bản vẽ kỹ thuật</Text>
- {btn('Chiếu tất cả khối',()=>projectDrawing(),true,!bodies.length)}
- {current&&btn('Chỉ chiếu '+current.name,()=>projectDrawing(current.bodyId))}
- <Text style={s.small}>Xem và xuất PDF, SVG hoặc DXF. Đường cong được chia thành đoạn thẳng với độ lệch mục tiêu 0,02 mm.</Text>
+ {btn(items.drawing?'Mở bản vẽ ('+items.drawing.sheets.length+' trang)':'Lập bản vẽ tất cả khối',()=>projectDrawing(),true,!bodies.length)}
+ {current&&btn('Trang riêng cho '+current.name,()=>projectDrawing(current.bodyId))}
+ <Text style={s.small}>Bản vẽ lưu cùng dự án và chiếu lại từ mô hình mỗi lần mở. Xuất PDF nhiều trang, SVG và DXF. DXF giữ đường tròn, cung, elip; PDF và SVG chia đường cong thành đoạn ngắn lệch khoảng 0,02 mm.</Text>
  {btn('Nhập STEP, BREP, STL',()=>void importCad())}
  <Text style={s.small}>Tệp nhập tối đa 512 KB. STL chỉ có lưới tam giác. Thể tích lưới hở không đáng tin cậy.</Text>
  <Text style={s.title}>Xuất tất cả khối</Text>
@@ -1512,7 +1519,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    onDuplicate={id=>void libraryTask(()=>library.duplicate(id))} onTrash={id=>void libraryTask(()=>library.trash(id))}
    onRestore={id=>void libraryTask(()=>library.restore(id))} onDeleteForever={id=>void libraryTask(()=>library.remove(id))} onEmptyTrash={()=>void libraryTask(()=>library.emptyTrash())}
    onRename={(id,name)=>void libraryTask(async()=>{const e=await library.rename(id,name);if(id===projectId)rename(e.name)})}/></Modal>}
- {views&&<Modal visible onRequestClose={()=>setViews(undefined)}><DrawingPreview views={views} close={()=>setViews(undefined)}/></Modal>}
+ {drawing?.data&&<Modal visible onRequestClose={()=>setDrawing(undefined)}><DrawingPreview initial={drawing.doc} page={drawing.page} data={drawing.data} project={(sources,refs)=>post({type:'cadDrawing',sources,refs})} save={doc=>updateItems({...items,drawing:doc})} close={()=>setDrawing(undefined)}/></Modal>}
  <Modal transparent visible={!!measuring} onRequestClose={()=>setMeasuring(null)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{measuring&&<CadNumpad title={measuring.title} unit="mm" allowNegative={false} initialValueMm={measuring.value} onCancel={()=>setMeasuring(null)} onConfirm={v=>{if(updateDraft(d=>setMeasure(d,measuring.stroke,measuring.key,v,'s'+Date.now().toString(36))))setMeasuring(null)}}/>}</ScrollView></Modal>
  <Modal transparent visible={!!sizing} onRequestClose={()=>setSizing(null)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{sizing&&<CadNumpad title={sizing.title} unit="mm" allowNegative={false} initialValueMm={sizing.value} variables={varResult.values} onCancel={()=>setSizing(null)} onConfirm={v=>{const q=sizing;setSizing(null);resizeTo(q.bodyId,q.key,v)}}/>}</ScrollView></Modal>
  <Modal transparent visible={!!pad} onRequestClose={()=>setPad(undefined)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{pad&&<CadNumpad title={labels[pad]} unit="mm" allowNegative initialValueMm={num(pad)||0} onCancel={()=>setPad(undefined)} onConfirm={v=>{setValues({...values,[pad]:String(v)});setPad(undefined)}}/>}</ScrollView></Modal>

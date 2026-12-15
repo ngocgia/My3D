@@ -37,7 +37,7 @@ Mỗi thao tác viết theo cùng một mẫu: **Dùng khi nào**, **Các bướ
 
 ## Điều không được viết
 
-- Không viết là có tính năng chưa làm: bản vẽ kỹ thuật nâng cao (G6), vật liệu và AR (G7). Đo lường và tô mặt cắt đã có từ nhánh `claude/do-luong`, xem mục cuối. Kiểm tra lại trong ứng dụng, vì Claude đang làm các nhóm này.
+- Không viết là có tính năng chưa làm: xuất DWG, vật liệu và AR (G7). Đo lường, tô mặt cắt và bản vẽ kỹ thuật đã có, xem mục cuối. Kiểm tra lại trong ứng dụng, vì Claude đang làm các nhóm này.
 - Các tệp trong `src/ui/` chỉ được mô tả khi đã gắn vào ứng dụng. Mở `src/CadEditor.tsx` để kiểm tra.
 - Không gọi hình lưới tam giác là hình CAD chính xác (theo `AGENTS.md`).
 - Không chép lời, ảnh hoặc tên gọi từ tài liệu của phần mềm thương mại khác.
@@ -74,3 +74,9 @@ Lúc 21:54 ngày 15/12/2026 đã có bản nháp `docs/HUONG_DAN_SU_DUNG.md` g�
   3. "Đo nhiều khối" và "Đo nhóm" cho từng khối, tổng thể tích và hộp bao chung.
   4. Đơn vị hiển thị mm, cm, m, in, ft. Ô nhập kích thước vẫn theo mm.
   5. Góc nhìn → Mặt cắt xem trước: phần tô cam là vật liệu bị cắt, có kèm diện tích.
+- Bổ sung phần bản vẽ của nhánh `claude/ban-ve-trang` (Nhập và xuất → Lập bản vẽ), ghi rõ là chưa thử trên máy tính bảng:
+  1. Trang: thêm, đổi thứ tự, xóa; khổ A4 đến A1, tỷ lệ, góc chiếu, khung tên.
+  2. Chạm một hình hoặc số đo để chọn rồi kéo để dời; hai ngón để thu phóng; "Hoàn tác" ở hàng trên cùng.
+  3. Kích thước ngang, đứng, thẳng, góc, Ø, R; chọn số đo rồi bấm "Dung sai"; độ nhám và ghi chú.
+  4. "Cắt đứng", "Cắt ngang", "Trích chi tiết" và "Thêm trục đo".
+  5. Xuất PDF mọi trang, SVG trang đang mở, DXF 1:1 của hình đang chọn.

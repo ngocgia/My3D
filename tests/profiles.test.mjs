@@ -1,4 +1,4 @@
-import {layoutDrawing,svg,dxf,pdf} from '../src/drawing.ts';
+import {dxf} from '../src/drawing.ts';
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -62,7 +62,7 @@ test('Phác thảo suy biến bị từ chối và dự án đa giác cũ vẫn 
  assert.throws(()=>makeProfile({kind:'ellipse',points:[[2,0],[2,4]]},'e'));
  near((await run({type:'extrude',points:[[0,0],[5,0],[5,4]],value:3})).volumeMm3,30);
 });
-test('Chiếu khối có lỗ, lọc nét trùng và xuất PDF, SVG, DXF đơn vị mm',async()=>{
+test('Chiếu khối có lỗ, lọc nét trùng và xuất DXF đơn vị mm',async()=>{
  const box={...primitive,kind:'box'};
  await run(box);
  const initial=kernel.getStats().handleCount;
@@ -76,13 +76,6 @@ test('Chiếu khối có lỗ, lọc nét trùng và xuất PDF, SVG, DXF đơn 
  }
  assert.ok(views[0].hiddenSegments.length>=2);
  assert.ok(views[1].visibleSegments.length>10);
- const layout=layoutDrawing(views,'A4',true,-1);
- assert.ok(layout.hidden.length>0);
- assert.equal(layoutDrawing(views,'A3',false,0).hidden.length,0);
- assert.match(svg(layout),/297mm/);
- const document=pdf(layout);
- assert.ok(document.startsWith('%PDF-1.4'));
- assert.equal(document.indexOf('xref'),Number(document.split('startxref\n')[1].split('\n')[0]));
  assert.match(dxf(views[0],true),/NET_KHUAT/);
  assert.doesNotMatch(dxf(views[0],false),/NET_KHUAT/);
 });

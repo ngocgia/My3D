@@ -66,11 +66,21 @@ export interface BrepKernelCapabilities {
   supportedImports: ReadonlyArray<'step' | 'iges' | 'stl' | '3mf' | 'obj' | 'dxf' | 'svg' | 'brep'>;
 }
 
+// Nét chiếu dạng giải tích để xuất DXF: góc tính bằng radian, ngược chiều kim đồng hồ.
+export type DrawingCurve = { hidden: boolean } & (
+  | { kind: 'line'; from: [number, number]; to: [number, number] }
+  | { kind: 'circle'; center: [number, number]; radius: number; start: number; end: number }
+  | { kind: 'ellipse'; center: [number, number]; major: [number, number]; ratio: number; start: number; end: number }
+  | { kind: 'spline'; degree: number; knots: number[]; poles: [number, number][]; weights?: number[] }
+  | { kind: 'path'; points: [number, number][] });
 // Đường chiếu kỹ thuật 2D sinh bởi thuật toán ẩn đường khuất (HLRBRep_Algo của OpenCASCADE).
 export interface ProjectedDrawing2D {
   visibleSegments: Array<{ from: [number, number]; to: [number, number] }>;
   hiddenSegments: Array<{ from: [number, number]; to: [number, number] }>;
   boundingBox: { minX: number; minY: number; maxX: number; maxY: number };
+  curves?: DrawingCurve[];
+  // Biên phần vật liệu bị cắt, chỉ có ở hình cắt.
+  cutOutline?: Array<{ from: [number, number]; to: [number, number] }>;
 }
 
 export interface BrepKernel {
@@ -112,7 +122,7 @@ export interface BrepKernel {
   }>;
 
   // Chiếu hình kỹ thuật 2D có đường thấy & đường khuất (HLR) cho bản vẽ kỹ thuật.
-  projectView2D(bodyIds: string[], direction: Vec3, up: Vec3): Promise<ProjectedDrawing2D>;
+  projectView2D(bodyIds: string[], direction: Vec3, up: Vec3, cut?: number): Promise<ProjectedDrawing2D>;
 
   // Xuất/nhập định dạng CAD công nghiệp (bao gồm BREP nhị phân để lưu dự án không mất độ chính xác).
   exportFormat(bodyIds: string[], format: 'step' | 'iges' | 'stl' | '3mf' | 'obj' | 'dxf' | 'brep'): Promise<Uint8Array>;

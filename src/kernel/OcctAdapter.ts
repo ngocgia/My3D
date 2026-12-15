@@ -4,7 +4,7 @@ import {regionOutline,type Contour,type TextRegion} from '../textOutline.ts';
 import { isSimilarity } from '../transformMath.ts';
 import { OcctKernel, TransitionMode, SweepMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
 import createOcctWasm from 'occt-wasm/dist/occt-wasm.js';
-import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D } from '../cad/kernelInterface.ts';
+import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D, DrawingCurve } from '../cad/kernelInterface.ts';
 import type { CadFeature, PlaneFrame, TopoRef, Vec3 } from '../cad/schema.ts';
 import type { ClosedProfile2D, Vec2 } from '../cad/sketch.ts';
 
@@ -724,31 +724,55 @@ export class OcctAdapter implements BrepKernel {
       return {};
     });
   }
+  private capOf(handle:ShapeHandle,origin:Vec3,z:Vec3,scope:Scope):ShapeHandle|undefined{
+    const box=this.k.getBoundingBox(handle);
+    const corners=[box.xmin,box.xmax].flatMap(x=>[box.ymin,box.ymax].flatMap(y=>[box.zmin,box.zmax].map(v=>[x,y,v] as Vec3)));
+    const side=corners.map(p=>dot(add(p,mul(origin,-1)),z));
+    if(Math.min(...side)>=-1e-7||Math.max(...side)<=1e-7)return;
+    const center=mul(add(corners[0],corners[7]),.5),at=add(center,mul(z,-dot(add(center,mul(origin,-1)),z)));
+    const x=normalize(cross(z,Math.abs(z[0])<.9?[1,0,0]:[0,1,0])),y=cross(z,x),r=Math.hypot(...add(corners[7],mul(corners[0],-1)))+1;
+    const q=([[-1,-1],[1,-1],[1,1],[-1,1]] as const).map(([u,v])=>add(at,add(mul(x,u*r),mul(y,v*r))));
+    const wire=scope.own(this.k.makeWire(q.map((p,i)=>scope.own(this.k.makeLineEdge(occt(p),occt(q[(i+1)%4]))))));
+    const cap=scope.own(this.k.common(scope.own(this.k.makeFace(wire)),handle));
+    return this.k.subShapeCount(cap,'face')?cap:undefined;
+  }
   // Phần vật liệu tại mặt cắt: giao từng khối đặc với mặt phẳng, nên lòng rỗng không bị tô.
   sectionCaps(bodyIds:string[],origin:Vec3,normal:Vec3):{bodyId:string;areaMm2:number;positions:Float32Array;indices:Uint32Array}[]{
     return this.run('tô mặt cắt',scope=>{
       const z=normalize(normal),out:{bodyId:string;areaMm2:number;positions:Float32Array;indices:Uint32Array}[]=[];
       for(const id of bodyIds){
-        const {handle}=this.body(id),box=this.k.getBoundingBox(handle);
-        const corners=[box.xmin,box.xmax].flatMap(x=>[box.ymin,box.ymax].flatMap(y=>[box.zmin,box.zmax].map(v=>[x,y,v] as Vec3)));
-        const side=corners.map(p=>dot(add(p,mul(origin,-1)),z));
-        if(Math.min(...side)>=-1e-7||Math.max(...side)<=1e-7)continue;
-        const center=mul(add(corners[0],corners[7]),.5),at=add(center,mul(z,-dot(add(center,mul(origin,-1)),z)));
-        const x=normalize(cross(z,Math.abs(z[0])<.9?[1,0,0]:[0,1,0])),y=cross(z,x),r=Math.hypot(...add(corners[7],mul(corners[0],-1)))+1;
-        const q=([[-1,-1],[1,-1],[1,1],[-1,1]] as const).map(([u,v])=>add(at,add(mul(x,u*r),mul(y,v*r))));
-        const wire=scope.own(this.k.makeWire(q.map((p,i)=>scope.own(this.k.makeLineEdge(occt(p),occt(q[(i+1)%4]))))));
-        const cap=scope.own(this.k.common(scope.own(this.k.makeFace(wire)),handle));
-        if(!this.k.subShapeCount(cap,'face'))continue;
+        const cap=this.capOf(this.body(id).handle,origin,z,scope);
+        if(!cap)continue;
         const mesh=this.k.meshShape(cap,{linearDeflection:this.limits.linearDeflectionMm,angularDeflection:this.limits.angularDeflectionRad});
         out.push({bodyId:id,areaMm2:this.k.getSurfaceArea(cap),positions:mesh.positions,indices:mesh.indices});
       }
       return out;
     });
   }
-  async projectView2D(bodyIds:string[],direction:Vec3,up:Vec3):Promise<ProjectedDrawing2D>{
+  // cut: hình cắt, bỏ phần nằm phía người nhìn vượt quá toạ độ này dọc theo hướng nhìn.
+  async projectView2D(bodyIds:string[],direction:Vec3,up:Vec3,cut?:number):Promise<ProjectedDrawing2D>{
     return this.run('chiếu bản vẽ 2D',scope=>{
-      const z=normalize(direction),x=normalize(cross(normalize(up),z));
-      const shape=this.compound(bodyIds,scope);
+      const z=normalize(direction),x=normalize(cross(normalize(up),z)),y=cross(z,x);
+      let shape:ShapeHandle;
+      const cutOutline:ProjectedDrawing2D['visibleSegments']=[];
+      if(cut===undefined)shape=this.compound(bodyIds,scope);
+      else{
+        if(!Number.isFinite(cut))fail('Vị trí đường cắt không hợp lệ.');
+        const at=mul(z,cut),half=scope.own(this.k.halfSpace(occt(at),occt(mul(z,-1)))),parts:ShapeHandle[]=[];
+        let crossed=false;
+        for(const id of bodyIds){
+          const {handle}=this.body(id),part=scope.own(this.k.common(handle,half));
+          if(this.k.subShapeCount(part,'face'))parts.push(part);
+          const cap=this.capOf(handle,at,z,scope);
+          if(!cap)continue;
+          crossed=true;
+          const {points,edgeGroups}=this.k.wireframe(cap,{source:'curve',deflection:.02});
+          const flat=(i:number):[number,number]=>{const p:Vec3=[points[i],points[i+1],points[i+2]];return [dot(p,x),dot(p,y)]};
+          for(let j=0;j<edgeGroups.length;j+=3)for(let i=edgeGroups[j]+3;i<edgeGroups[j]+edgeGroups[j+1];i+=3)cutOutline.push({from:flat(i-3),to:flat(i)});
+        }
+        if(!crossed)fail('Đường cắt không đi qua vật liệu. Hãy dời đường cắt.');
+        shape=parts.length===1?parts[0]:scope.own(this.k.makeCompound(parts));
+      }
       if(this.k.subShapeCount(shape,'edge')>2500)fail('Quá nhiều cạnh để chiếu. Hãy chọn riêng một khối.','MEMORY_LIMIT');
       const groups=this.k.projectEdges(shape,occt([0,0,0]),occt(z),occt(x));
       // Nhóm cạnh rỗng có mã 0. Các nhóm còn lại cần được giải phóng cả khi xử lý lỗi.
@@ -779,8 +803,45 @@ export class OcctAdapter implements BrepKernel {
         }
       }
       if(!drawing.visibleSegments.length)fail('Không có đường thấy để lập bản vẽ.');
+      drawing.curves=this.drawingCurves(groups as unknown as Record<string,ShapeHandle>,scope);
+      if(cut!==undefined)drawing.cutOutline=cutOutline;
       return drawing;
     });
+  }
+
+  // Nét chiếu ở dạng giải tích: đường tròn, cung, elip và đường cong trơn giữ nguyên thay vì chia đoạn.
+  private drawingCurves(groups:Record<string,ShapeHandle>,scope:Scope):DrawingCurve[]{
+    const out:DrawingCurve[]=[],seen=new Set<string>();
+    for(const hidden of [false,true])for(const [name,h] of Object.entries(groups)){
+      if(!h||name.startsWith('hidden')!==hidden)continue;
+      for(const edge of this.k.getSubShapes(h,'edge').map(e=>scope.own(e))){
+        const d=this.k.curveData(edge);let curve:DrawingCurve|undefined;
+        if(d.kind==='line'){
+          const at=(t:number):[number,number]=>[d.point.x+t*d.direction.x,d.point.y+t*d.direction.y];
+          curve={hidden,kind:'line',from:at(d.first),to:at(d.last)};
+        }else if(d.kind==='circle'||d.kind==='ellipse'){
+          // Trục quay xuống dưới thì tham số chạy theo chiều kim đồng hồ: đổi dấu để luôn ngược chiều.
+          const down=d.axis.z<0,[start,end]=down?[-d.last,-d.first]:[d.first,d.last],center:[number,number]=[d.center.x,d.center.y];
+          if(d.kind==='circle'){const turn=Math.atan2(d.xDirection.y,d.xDirection.x);curve={hidden,kind:'circle',center,radius:d.radius,start:start+turn,end:end+turn}}
+          else curve={hidden,kind:'ellipse',center,major:[d.majorDirection.x*d.majorRadius,d.majorDirection.y*d.majorRadius],ratio:d.minorRadius/d.majorRadius,start,end};
+        }else if(d.kind==='bspline'&&!d.bspline.periodic){
+          const n=d.bspline,ends=[n.knots[0],n.knots[n.knots.length-1]],span=ends[1]-ends[0];
+          if(Math.abs(d.first-ends[0])<1e-9*span&&Math.abs(d.last-ends[1])<1e-9*span){
+            const poles:[number,number][]=[];for(let i=0;i<n.poles.length;i+=3)poles.push([n.poles[i],n.poles[i+1]]);
+            curve={hidden,kind:'spline',degree:n.degree,knots:n.knots.flatMap((k,i)=>Array<number>(n.multiplicities[i]).fill(k)),poles,...(n.rational?{weights:[...n.weights]}:{})};
+          }
+        }
+        if(!curve){
+          const {points}=this.k.wireframe(edge,{source:'curve',deflection:.02}),path:[number,number][]=[];
+          for(let i=0;i<points.length;i+=3)path.push([points[i],points[i+1]]);
+          if(path.length<2)continue;
+          curve={hidden,kind:'path',points:path};
+        }
+        const {hidden:_,...shape}=curve,key=JSON.stringify(shape,(_k,v)=>typeof v==='number'?Math.round(v*1e5)/1e5+0:v);
+        if(!seen.has(key)){seen.add(key);out.push(curve)}
+      }
+    }
+    return out;
   }
 
   private compound(bodyIds: string[], scope: Scope) {
