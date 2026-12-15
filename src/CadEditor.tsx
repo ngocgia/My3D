@@ -249,7 +249,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
 
          if(next.restore||next.opened||next.switchTo){
            setRenaming(null);setQuery('');setStepSel(null);setOnlyBody(false);setItemKind('all');setGuideFocus(null);setSketchFocus(null);
-           setPoints([]);setPath([[0,0]]);setRoute(null);setAlong(false);setSections([]);setMany([]);setToolIds([]);setPickSet(null);setUntilFace(null);setGoalFace(null);
+           setPoints([]);setPath([[0,0]]);setRoute(null);setAlong(false);setCentreId(null);setGuideIds([]);setSections([]);setMany([]);setToolIds([]);setPickSet(null);setUntilFace(null);setGoalFace(null);
            setVarDraft(null);setParamDraft(null);setRepick(null);setRememberedPlane(null);setFirstVertex(undefined);
            setEditTool(null);setConstrainMode(false);setFreehand(false);setSuggestion(null);
            setPlanePts([]);setEditGuide(undefined);resetXform();setSketchUndo([]);setStrokeId(null);
@@ -516,6 +516,8 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [drawingPath,drawPath]=useState(false);
  const [sections,setSections]=useState<Section[]>([]);
  const [ruled,setRuled]=useState(true);
+ // Dẫn hướng khi nối tầng: một nét làm đường tâm, hoặc tối đa hai nét làm đường dẫn phụ.
+ const [centreId,setCentreId]=useState<string|null>(null),[guideIds,setGuideIds]=useState<string[]>([]);
  const [sym,setSym]=useState(false);
  // Kiểu kết thúc đùn: khoảng cách, hai phía khác nhau, xuyên hết, tới một mặt.
  const [extrudeEnd,setExtrudeEnd]=useState<'distance'|'two'|'through'|'until'>('distance');
@@ -571,7 +573,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  function model(){
    const args={id:base.id,name:opNames[op],mode:current?mode:'new' as const,target:current?.bodyId};
    if(op==='text')append({...args,type:op,name:'Chữ '+words.trim().slice(0,30),text:words,size:num('tsize'),value:num('h'),at:[num('px'),num('py')],z:num('level'),...(draft.plane?{plane:draft.plane}:{})});
-   else if(op==='loft')append({...args,type:op,sections,ruled});
+   else if(op==='loft'){
+     const rail=(id:string)=>{const st=draft.strokes.find(x=>x.id===id),r=st&&routeOf(st);return r?{path:r.path,...(r.curve?{curve:r.curve}:{})}:null};
+     const centre=centreId?rail(centreId):null,guides=guideIds.flatMap(id=>rail(id)??[]);
+     append({...args,type:op,sections,ruled,...(centre?{centre}:guides.length?{guides}:{})});
+   }
    else if((op==='extrude'||op==='revolve')&&chosenRegions.length&&!stroke&&!points.length){
      const data=chosenRegions.slice(0,32).map(regionData);
      append({...args,type:op,kind:'polygon',points:chosenRegions[0].outer,regions:data,value:num(op==='extrude'?'h':'turn'),z:op==='extrude'?num('level'):0,symmetric:sym&&extrudeEnd==='distance',...(draft.plane?{plane:draft.plane}:{}),...(op==='extrude'?endOptions():{})});
@@ -1025,6 +1031,11 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  {sections.map((sec,i)=><Text key={i} style={s.small}>Tầng {i+1}   •   {sec.plane?planeLabel(sec.plane):'Z = '+fmt(sec.z)+' mm'}   •   {fmt(makeProfile(sec.outline,'s').areaMm2)} mm²</Text>)}
  <View style={s.row}>{btn('Bỏ tầng cuối',()=>setSections(sections.slice(0,-1)),false,!sections.length)}{btn(ruled?'Nối thẳng':'Nối mượt',()=>setRuled(!ruled),ruled)}</View>
  <Text style={s.small}>Lưu ít nhất hai mặt cắt. Trên mặt XY, cao độ phải tăng dần; mặt phẳng nghiêng được nối theo thứ tự lưu. Chỉ các tầng đã lưu được nối.</Text>
+ {!sections.some(x=>x.plane)&&draft.strokes.map((st,i)=>{
+   const r=routeOf(st);if(!r||(!r.curve&&r.path.length!==2))return null;
+   return <View key={st.id} style={s.row}>{btn('Đường tâm: nét '+(i+1),()=>{setCentreId(centreId===st.id?null:st.id);setGuideIds([])},centreId===st.id)}{btn('Dẫn mép: nét '+(i+1),()=>{setCentreId(null);setGuideIds(g=>g.includes(st.id)?g.filter(x=>x!==st.id):[...g,st.id].slice(-2))},guideIds.includes(st.id))}</View>;
+ })}
+ <Text style={s.small}>{centreId?'Các tầng được rải đều dọc đường tâm, gốc phác thảo nằm trên đường tâm; cao độ đã nhập chỉ dùng để xếp thứ tự.':guideIds.length?'Mép theo phương X của khối sẽ bám đường dẫn. Đường dẫn phải chạm mép ở mọi tầng.':'Có thể chọn một cung, đường cong hoặc đoạn thẳng đã lưu làm dẫn hướng. Trục Y của nét được hiểu là Z.'}</Text>
  </>}
  {current&&<>
  <Text style={s.small}>Kết quả • Đích {current.name}</Text>

@@ -2,6 +2,7 @@
 // và dữ liệu nhập (BREP, STEP, STL) để dựng lại ngoại tuyến bằng cùng bộ dựng hình.
 // Tệp chỉ chứa bước lịch sử; hình học được tính lại khi mở, không lưu lưới hiển thị.
 import type { Cutter } from './kernel/OcctAdapter.ts';
+import type { Rail } from './loftRail.ts';
 import { MAX_TEXT } from './textOutline.ts';
 import type { Step, Summary } from './kernel/replay';
 import { decodeBase64 } from './kernel/transfer.ts';
@@ -121,9 +122,14 @@ function cutter(v: unknown): Cutter {
   if (!isObject(v)) return fail('Nét chia không hợp lệ.');
   const c = v as Record<string, unknown>, at = c.plane !== undefined ? { plane: framed(c.plane) } : {};
   if (c.outline !== undefined) return { outline: outline(c.outline), ...at };
-  const path = points(c.path, 'Nét chia', 64);
-  if (path.length < 2 || (c.curve !== undefined && c.curve !== 'arc' && c.curve !== 'spline') || (c.curve === 'arc' && path.length !== 3)) fail('Nét chia không hợp lệ.');
-  return { path, ...(c.curve ? { curve: c.curve as 'arc' | 'spline' } : {}), ...at };
+  return { ...rail(v), ...at };
+}
+// Nét mở: đường gấp khúc, cung qua ba điểm hoặc đường cong trơn.
+function rail(v: unknown): Rail {
+  if (!isObject(v)) return fail('Đường dẫn không hợp lệ.');
+  const c = v as Record<string, unknown>, path = points(c.path, 'Nét dẫn', 64);
+  if (path.length < 2 || (c.curve !== undefined && c.curve !== 'arc' && c.curve !== 'spline') || (c.curve === 'arc' && path.length !== 3)) fail('Nét dẫn không hợp lệ.');
+  return { path, ...(c.curve ? { curve: c.curve as 'arc' | 'spline' } : {}) };
 }
 // Mặt phẳng tùy chỉnh, chuẩn hóa về hệ trục trực chuẩn.
 const framed = (v: unknown) => sanitizePlane(plane(v)) ?? fail('Mặt phẳng phác thảo không hợp lệ.');
@@ -245,7 +251,8 @@ function sanitizeStepBody(raw: unknown): Step {
         const r = sec as Record<string, unknown>;
         return { outline: outline(r.outline), z: num(r.z, 'Cao độ mặt cắt'), ...(r.plane !== undefined ? { plane: framed(r.plane) } : {}) };
       });
-      return { ...head, type: 'loft', sections, ruled: bool(s.ruled, 'Kiểu nối'), ...options(s) };
+      if (s.guides !== undefined && (!Array.isArray(s.guides) || !s.guides.length || s.guides.length > 2)) fail('Đường dẫn phụ không hợp lệ.');
+      return { ...head, type: 'loft', sections, ruled: bool(s.ruled, 'Kiểu nối'), ...(s.centre !== undefined ? { centre: rail(s.centre) } : {}), ...(s.guides !== undefined ? { guides: (s.guides as unknown[]).map(rail) } : {}), ...options(s) };
     }
     case 'sweep': {
       if (s.edges !== undefined) {

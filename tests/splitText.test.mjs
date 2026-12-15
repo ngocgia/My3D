@@ -115,5 +115,5 @@ test('Lưu và mở lại các bước chia, thay mặt, chữ', () => {
   const strip = v => JSON.parse(JSON.stringify(v));
   for (let i = 2; i < steps.length; i++) assert.deepEqual(strip(doc.document.steps[i]), steps[i]);
   assert.throws(() => open([box, { ...steps[5], tool: { bodyId: 'a', index: 0 } }]), /chính vật thể/);
-  assert.throws(() => open([box, { ...steps[2], cutter: { path: [[0, 0]] } }]), /Nét chia/);
+  assert.throws(() => open([box, { ...steps[2], cutter: { path: [[0, 0]] } }]), /Nét dẫn/);
 });

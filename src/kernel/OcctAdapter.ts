@@ -1,4 +1,5 @@
 import {makeProfile,type Outline,type Point,type Profile} from '../profiles.ts';
+import {STATIONS,blend,fitGuides,guideAt,matchSections,toProfile,type Rail} from '../loftRail.ts';
 import {regionOutline,type Contour,type TextRegion} from '../textOutline.ts';
 import { isSimilarity } from '../transformMath.ts';
 import { OcctKernel, TransitionMode, SweepMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
@@ -674,6 +675,41 @@ export class OcctAdapter implements BrepKernel {
       });
       const solid=scope.own(this.k.loft(wires,true,ruled));
       if(!this.k.subShapeCount(solid,'solid'))fail('Không thể nối các mặt cắt thành khối kín.');
+      return this.modelingResults(params,[solid],scope);
+    });
+  }
+
+  // Nối mặt cắt có dẫn hướng: dọc một đường tâm, hoặc có mép bám một hay hai đường dẫn phụ. Đường dẫn nằm trên mặt XZ.
+  async loftRails(params:Feature<'loft'>,list:{z:number;profile:Profile}[],rails:{centre?:Rail;guides?:Rail[]}):Promise<TopologyMesh[]>{
+    if(list.length<2||list.length>12)return fail('Hãy chọn từ 2 đến 12 mặt cắt.');
+    return this.run('nối mặt cắt theo đường dẫn',scope=>{
+      // Lấy mẫu dày trên chính đường cong của nhân; đường gấp khúc không cho mặt trơn nên không nhận.
+      const trace=(rail:Rail,count:number)=>{
+        if(!rail.curve&&rail.path.length!==2)fail('Đường dẫn cần là cung tròn, đường cong trơn hoặc một đoạn thẳng.');
+        const edge=this.pathEdges(rail.path.map(([x,z]):Vec3=>[x,0,z]),rail.curve,scope)[0],{first,last}=this.k.curveData(edge);
+        return Array.from({length:count+1},(_,i)=>{const t=first+(last-first)*i/count;return {at:tuple(this.k.curvePointAtParam(edge,t)),dir:normalize(tuple(this.k.curveTangent(edge,t)))}});
+      };
+      const shapes=matchSections(list.map(s=>s.profile)),wires:ShapeHandle[]=[];
+      if(rails.centre){
+        const points=trace(rails.centre,400),sums=[0];
+        for(let i=1;i<points.length;i++)sums.push(sums[i-1]+Math.hypot(...add(points[i].at,mul(points[i-1].at,-1))));
+        const at=list.map((_,i)=>i/(list.length-1));
+        for(let i=0;i<=STATIONS;i++){
+          const s=i/STATIONS,want=s*sums[400];let j=0;while(j<400&&sums[j]<want-1e-9)j++;
+          const p=points[j];
+          // Trục Y giữ cố định nên mặt cắt không bị xoắn dọc đường tâm phẳng.
+          wires.push(this.sectionWire(toProfile(blend(shapes,at,s),String(i)),{origin:p.at,normal:p.dir,xAxis:cross([0,1,0],p.dir)},scope));
+        }
+      }else{
+        const at=list.map(s=>s.z),from=at[0],to=at[at.length-1];let fit:(z:number)=>ReturnType<typeof blend>;
+        try{fit=fitGuides(shapes,at,(rails.guides??[]).map(g=>guideAt(trace(g,400).map(p=>[p.at[0],p.at[2]]),from,to)))}catch(e){return fail(e instanceof Error?e.message:'Đường dẫn phụ không hợp lệ.')}
+        for(let i=0;i<=STATIONS;i++){
+          const z=from+(to-from)*i/STATIONS;
+          wires.push(this.sectionWire(toProfile(fit(z),String(i)),{origin:[0,0,z],normal:[0,0,1],xAxis:[1,0,0]},scope));
+        }
+      }
+      const solid=scope.own(this.k.loft(wires,true,false));
+      if(!this.k.subShapeCount(solid,'solid')||!this.k.isValid(solid))fail('Không nối được các mặt cắt theo đường dẫn. Đường dẫn có thể cong quá gấp so với mặt cắt.');
       return this.modelingResults(params,[solid],scope);
     });
   }

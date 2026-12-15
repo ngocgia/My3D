@@ -2,6 +2,7 @@ import type { ReplayCache } from './replayCache.ts';
 import { decodeBase64 } from './transfer.ts';
 import type { OcctAdapter, Cutter } from './OcctAdapter.ts';
 import {textRegions} from '../textOutline.ts';
+import type {Rail} from '../loftRail.ts';
 import type { TopologyMesh } from '../cad/kernelInterface.ts';
 import type { CadFeature, TopoRef, PlaneFrame } from '../cad/schema.ts';
 import {axes as planeAxes,toWorld} from '../sketchPlane.ts';
@@ -31,7 +32,7 @@ export type Step = (Extract<CadFeature,{type:'primitive'|'boolean'|'transform'|'
   | {id:string; name:string; type:'hole'; bodyId:string; index:number; ref?:TopoSig; at:Point; diameter:number; value:number; through?:boolean}
   // taper: góc nghiêng mặt bên (°), dương thì nhỏ dần; second: khoảng đùn về phía ngược lại; through: xuyên hết vật thể đích; until: đùn tới một mặt phẳng song song.
   | ({id:string; name:string; type:'extrude'|'revolve'; points:Point[]; kind?:Shape2D; value:number; symmetric?:boolean; z?:number; regions?:RegionData[]; plane?:PlaneFrame; second?:number; through?:boolean; until?:{bodyId:string;index:number;ref?:TopoSig}; taper?:number}&Options)
-  | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean}&Options)
+  | ({id:string; name:string; type:'loft'; sections:Section[];ruled:boolean; centre?:Rail; guides?:Rail[]}&Options)
   // curve: đường dẫn là cung qua ba điểm hoặc đường cong trơn qua mọi điểm; edges: quét theo chuỗi cạnh vật thể, path để trống.
   | ({id:string; name:string; type:'sweep'; outline:Outline; path:Point[]; curve?:'arc'|'spline'; edges?:{bodyId:string;items:Picked[]}}&Options)
   // Quay xoắn ốc quanh trục Y của mặt phác thảo (trục Z khi dùng mặt mặc định).
@@ -103,6 +104,11 @@ export async function replay(kernel:OcctAdapter, steps:Step[], cache?:ReplayCach
           const sections=f.sections.map(({outline,z,plane},i)=>({plane:plane??{origin:[0,0,z],normal:[0,0,1],xAxis:[1,0,0]} as PlaneFrame,profile:makeProfile(outline,String(i))}));
           // Chỉ các tầng nằm ngang liền nhau mới phải tăng cao độ; mặt cắt trên mặt phẳng riêng theo đúng thứ tự đã lưu.
           if(f.sections.some((sec,i)=>i>0&&!sec.plane&&!f.sections[i-1].plane&&sec.z<=f.sections[i-1].z))throw Error('Cao độ phải tăng dần.');
+          if(f.centre||f.guides?.length){
+            if(f.sections.some(s=>s.plane))throw Error('Nối theo đường dẫn chỉ dùng mặt cắt vẽ trên mặt phẳng XY.');
+            result=await kernel.loftRails({...common,type:'loft',sections:[],guideEntityIds:[]},sections.map(({profile},i)=>({z:f.sections[i].z,profile})),f.centre?{centre:f.centre}:{guides:f.guides});
+            break;
+          }
           result=await kernel.loft({...common,type:'loft',sections:sections.map(({profile})=>({sketchFeatureId:f.id,profileId:profile.id})),guideEntityIds:[]},sections,f.ruled);
           break;
         }
