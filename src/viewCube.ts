@@ -16,7 +16,7 @@ export const CUBE_DRAG_SLOP=6;
 export function createViewCube(camera:Camera, choose:(view:string)=>void, rotate?:(dx:number,dy:number)=>void){
  const canvas=document.createElement('canvas');
  canvas.width=canvas.height=360;
- canvas.style.cssText='position:fixed;right:8px;top:58px;width:130px;height:130px;touch-action:none;display:none';
+ canvas.style.cssText='position:fixed;right:60px;top:14px;width:112px;height:112px;touch-action:none;display:none';
  document.body.appendChild(canvas);
  const ctx=canvas.getContext('2d')!;
  const faces=[
@@ -41,6 +41,14 @@ export function createViewCube(camera:Camera, choose:(view:string)=>void, rotate
    const face=hits.find(({path})=>ctx.isPointInPath(path,(e.clientX-r.left)*360/r.width,(e.clientY-r.top)*360/r.height));
    choose(face?.view??'iso');
  };
+ let dark=false;
+ function place(left:boolean,night:boolean){
+   dark=night;
+   canvas.style.left=left?'60px':'auto';
+   canvas.style.right=left?'auto':'60px';
+   canvas.style.top='clamp(14px, 664px - 100vw, 59px)';
+   draw();
+ }
  function draw(){
    if(canvas.style.display==='none')return;
    ctx.clearRect(0,0,360,360);hits=[];
@@ -58,12 +66,12 @@ export function createViewCube(camera:Camera, choose:(view:string)=>void, rotate
        path.lineTo(180+a.x*68,177-a.y*68);
      }
      path.closePath();hits.push({path,view});
-     ctx.fillStyle=y?'#ffffff':x?'#c8d0d9':'#e5e9ee';
-     ctx.lineWidth=3;ctx.strokeStyle='#8793a4';ctx.fill(path);ctx.stroke(path);
+     ctx.fillStyle=dark?(y?'#575759':x?'#333336':'#454548'):y?'#ffffff':x?'#c8d0d9':'#e5e9ee';
+     ctx.lineWidth=3;ctx.strokeStyle=dark?'#1a1a1c':'#a8a9ad';ctx.fill(path);ctx.stroke(path);
      if(c.z>.24){
        const h=project(u),k=project(v);
        ctx.save();ctx.transform(h.x,-h.y,-k.x,k.y,180+c.x*68,177-c.y*68);
-       ctx.fillStyle='#374352';ctx.font='bold 30px sans-serif';ctx.fillText(label,0,1);ctx.restore();
+       ctx.fillStyle=dark?'#f1f1f2':'#374352';ctx.font='bold 30px sans-serif';ctx.fillText(label,0,1);ctx.restore();
      }
    }
    for(const [label,color,dir] of [['X','#cf4246',new Vector3(1,0,0)],['Y','#218650',new Vector3(0,0,-1)],['Z','#1477da',new Vector3(0,1,0)]] as const){
@@ -74,5 +82,5 @@ export function createViewCube(camera:Camera, choose:(view:string)=>void, rotate
      ctx.fillText(label,180+145*Math.cos(a),177+145*Math.sin(a));
    }
  }
- return {draw,show(){canvas.style.display='block';draw()}};
+ return {place,draw,show(){canvas.style.display='block';draw()}};
 }

@@ -15,7 +15,7 @@ import {measureOf,setMeasure} from './sketchLabels';
 import {areaText,itemText,KIND_LABELS,lengthText,mainKey,MAX_PINS,totals,UNITS,volumeText,type MeasureItem,type MeasureRef} from './measure';
 import {addConstraint,analyze,applicable,describe,dragPoint,removeConstraint,setDimension,settle,suggestAxisConstraints,toggleLock,CONSTRAINT_LABELS,type SketchElement} from './sketchConstraints';
 import React,{useState,useRef,useEffect} from 'react';
-import {Image,BackHandler,View,ScrollView,Text,Pressable,TextInput,Alert,Modal,useWindowDimensions,StyleSheet} from 'react-native';
+import {BackHandler,View,ScrollView,Text,Pressable,TextInput,Alert,Modal,useWindowDimensions,StyleSheet} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 import {File,Paths} from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -38,6 +38,7 @@ import {activeSteps,dependentsOf,duplicateStep,insertAtStop,moveStep,paramsOf,re
 import {applyFormulas,evaluateVariables,nameError,usesOf,setFromText,type Variable} from './paramVars';
 import {sigOf,type TopoSig} from './topoRef';
 import {SHORTCUT_HELP,type Shortcut} from './shortcuts';
+import {TabletChrome,GlyphImage,PanelGlyph} from './TabletChrome';
 import {DARK,LIGHT,paletteOf,type Palette} from './theme';
 import {defaultUiPrefs,loadUiPrefs,saveUiPrefs,sides,type UiPrefs} from './uiPrefs';
 import {normalizeSearch,addView,removeView,isLocked,emptyItems,displayName,hiddenIds,renameBody,setBodyHidden,setBodyLocked,showBody,lockedTargets,filterBodies,createGroup,renameGroup,setGroupHidden,moveToGroup,removeGroup,type ItemState} from './itemState';
@@ -60,15 +61,7 @@ function alignRefs(from:AlignRef,to:AlignRef,flip:boolean){
  throw Error('Hai mặt phải cùng là mặt phẳng hoặc cùng là mặt trụ.');
 }
 const tabs=['Thêm','Phác thảo','Công cụ','Biến đổi','Lịch sử','Vật thể','Dự án','Nhập và xuất','Góc nhìn','Đo lường'];
-const icons={cube:require('../assets/tools/cube.png'),down:require('../assets/tools/down.png'),close:require('../assets/tools/close.png'),undo:require('../assets/tools/undo.png'),redo:require('../assets/tools/redo.png'),sketch:require('../assets/tools/sketch.png'),add:require('../assets/tools/add.png'),edit:require('../assets/tools/edit.png'),move:require('../assets/tools/move.png'),history:require('../assets/tools/history.png'),items:require('../assets/tools/items.png'),share:require('../assets/tools/share.png'),fit:require('../assets/tools/fit.png'),grid:require('../assets/tools/grid.png'),ruler:require('../assets/tools/ruler.png'),home:require('../assets/tools/home.png'),check:require('../assets/tools/check.png')};
-type IconName=keyof typeof icons;
-// Màu biểu tượng mặc định theo chủ đề đang dùng.
-const InkContext=React.createContext('#253447');
-function Icon({name,color,size=23}:{name:IconName;color?:string;size?:number}){
- const ink=React.useContext(InkContext);color??=ink;
- return <Image source={icons[name]} style={{width:size,height:size,tintColor:color}}/>;
-}
-const blue='#086dda';
+const blue='#315fec';
 const fmt=(n:number)=>Number(n.toFixed(3)).toString().replace('.',',');
 export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const {width,height}=useWindowDimensions();
@@ -164,7 +157,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      switch(m.type){
        case 'ready':
          if(loader.current)return;
-         post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor});post({type:'studio'});post({type:'inputPrefs',penOnly:prefs.penOnly});post({type:'cadLabels',enabled:prefs.dims,unit:prefs.unit});
+         post({type:'theme',flipped,scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor});post({type:'studio'});post({type:'inputPrefs',penOnly:prefs.penOnly});post({type:'cadLabels',enabled:prefs.dims,unit:prefs.unit});
          loader.current=new NativeKernelLoader(post,p=>progressTo(Math.floor(p*100)));
          statusTo('Đang nạp bộ dựng hình…');await loader.current.load();break;
        case 'kernelAck': loader.current?.acknowledge(m.token,m.index);break;
@@ -355,7 +348,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    }catch{if(alive.current&&generation===epoch.current)error(initial||recovering.current?'Không nạp được dữ liệu CAD. Hãy kiểm tra dung lượng và phiên bản WebView.':'Không thể lưu hoặc chia sẻ tệp. Hãy kiểm tra bộ nhớ.',initial||recovering.current)}
  }
  function btn(label:string,action:()=>void,active=false,disabled=false){
-   return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={({pressed})=>[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45},pressed&&{opacity:.65}]}><Text style={[s.text,active&&{color:'#fff',fontWeight:'700'}]}>{label}</Text></Pressable>
+   return <Pressable key={label} accessibilityRole="button" disabled={busy||lost||disabled} onPress={action} style={({pressed})=>[s.button,active&&s.active,(busy||disabled||lost)&&{opacity:.45},pressed&&{opacity:.65}]}><PanelGlyph label={label} color={active?'#fff':pal.icon}/><Text style={[s.text,{flexShrink:1},active&&{color:'#fff',fontWeight:'700'}]}>{label}</Text></Pressable>
  }
  function inputs(...names:Field[]){return <View style={s.row}>{names.map(n=><View key={n} style={{flexGrow:1,minWidth:65}}>
    <Pressable onPress={()=>{if(!['angle','turn','arcAngle','scale','count'].includes(n))setPad(n)}}><Text style={s.small}>{labels[n]}</Text></Pressable>
@@ -776,7 +769,7 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  const [projectName,rename]=useState('Thiết kế của tôi');
 
  const sketch=tab===1;
- const compact=width<780;
+
  const panel=tab>=0&&(!sketch||sketchPanel);
  function open(n:number){
    if(n===1)showSketchPanel(true);
@@ -793,13 +786,6 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    });
    return ()=>sub.remove();
  },[tab,selected,menu,bare,repick,busy]);
- function action(icon:IconName,label:string,run:()=>void,active=false,disabled=false,caption=false){
-   return <Pressable key={icon} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected:active,disabled}} disabled={disabled}
-     onPress={run} style={({pressed})=>[s.action,caption&&s.caption,active&&s.chosen,pressed&&s.pressed,disabled&&{opacity:.3}]}>
-     <Icon name={icon} color={active?blue:pal.icon} size={caption?25:22}/>
-     {caption&&<Text style={[s.captionText,active&&{color:blue}]}>{label}</Text>}
-   </Pressable>
- }
  const view=(view:string)=>{post({type:'view',view});setTab(-1)};
  // Phóng vừa riêng các vật đang chọn (nhiều khối, hoặc khối đang chọn), giữ hướng nhìn.
  const focusIds=many.length?many:selected?[selected]:[];
@@ -860,17 +846,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    setVarDraft(null);
  }
  function historyTask(change:()=>Step[]){try{build(change())}catch(e){Alert.alert('Lịch sử',e instanceof Error?e.message:'')}}
- const tools:[IconName,number][]=[['sketch',1],['add',0],['move',3],['edit',2]];
+
  const panelWidth=Math.min(316,width-(sketch?24:104));
  // Người thuận tay trái: thanh công cụ chính sang phải, bảng phụ sang trái.
  const side=sides(prefs),flipped=prefs.handed==='left';
  const right=(tab===4||tab===7||tab===8||sketch)!==flipped;
  useEffect(()=>{post({type:'inputPrefs',penOnly:prefs.penOnly})},[prefs.penOnly]);
- useEffect(()=>{post({type:'theme',scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor})},[prefs.theme]);
+ useEffect(()=>{post({type:'theme',flipped,scene:pal.scene,gridMajor:pal.gridMajor,gridMinor:pal.gridMinor})},[prefs.theme,flipped]);
  useEffect(()=>{post({type:'cadLabels',enabled:prefs.dims,unit:prefs.unit})},[prefs.dims,prefs.unit]);
- return <InkContext.Provider value={pal.icon}><View style={{flex:1,backgroundColor:pal.canvas}}>
+ return <View style={{flex:1,backgroundColor:pal.canvas}}>
  <WebView<object> key={generation} ref={web} source={source} originWhitelist={['about:blank']} onShouldStartLoadWithRequest={r=>r.url==='about:blank'} javaScriptEnabled scrollEnabled={false} style={{backgroundColor:pal.canvas}} onMessage={message} onRenderProcessGone={restartViewport}/>
- {sketch&&<SketchPad focusId={sketchFocus} points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
+ {sketch&&<View pointerEvents="none" style={{position:'absolute',top:0,left:0,right:0,height:64,backgroundColor:pal.canvas}}/>}
+ {sketch&&<SketchPad palette={pal} focusId={sketchFocus} points={activePoints} kind={kind} params={strokeParams} path={drawingPath} add={addPoint} draft={draft} selected={strokeId}
    onSelect={id=>{setStrokeId(id);const st=draft.strokes.find(x=>x.id===id);if(st?.kind==='arcCenter')setValues(v=>({...v,arcAngle:String(st.params?.sweepDeg??90)}));if(st?.kind==='line')setValues(v=>({...v,len:String(Number(strokeLength(st).toFixed(4)))}))}}
    onMove={movePointConstrained} constrain={!drawingPath&&constrainMode?{picked,onPick:pickElement}:undefined}
    labels={{constraintId:constraintSel,onConstraint:setConstraintSel,
@@ -881,35 +868,17 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
    highlight={editTool==='region'||chosenRegions.length?chosenRegions.flatMap(r=>[r.outer,...(r.holes??[])]):undefined}
    tapTool={!drawingPath&&editTool?{hint:editTool==='region'?'Chạm vào vùng kín để chọn hoặc bỏ chọn':editTool==='trim'?'Chạm phần nét cần cắt bỏ giữa hai giao điểm':'Chạm gần đầu đoạn cần kéo dài tới nét phía trước',onTap:tapEdit}:undefined}/>}
  {bare&&<Pressable accessibilityRole="button" accessibilityLabel="Hiện giao diện" onPress={()=>setBare(false)} style={[s.float,s.horizontal,{position:'absolute',top:14,[side.extra]:14,paddingHorizontal:12,paddingVertical:8,opacity:.82}]}>
-   <Icon name="fit" size={18} color={blue}/><Text style={[s.text,{marginLeft:6}]}>Hiện giao diện</Text></Pressable>}
+   <GlyphImage name="fit" size={18} color={blue}/><Text style={[s.text,{marginLeft:6}]}>Hiện giao diện</Text></Pressable>}
  {repick&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,maxWidth:width-40}]}>
    <Text style={[s.text,{paddingHorizontal:6,flexShrink:1}]}>{'Chọn lại '+(capture==='repickFace'?'mặt':'cạnh')+' thứ '+(repick.slot+1)+' cho bước “'+repick.name+'”.'}</Text>
    {btn('Hủy',cancelRepair)}
  </View>}
  {!bare&&!repick&&<>
- <View pointerEvents="box-none" style={s.top}>
-   <View style={[s.float,s.horizontal,{maxWidth:width*.4}]}>
-     <Pressable accessibilityRole="button" accessibilityLabel="Dự án" onPress={()=>open(6)} style={s.project}>
-       <View style={s.mark}><Icon name="cube" color="#fff" size={22}/></View>
-       {!compact&&<Text style={s.brand}>My3D</Text>}
-       {width>550&&<Text numberOfLines={1} style={s.name}>{projectName}</Text>}
-       <Icon name="down" size={15}/>
-     </Pressable>
-   </View>
-   <View style={[s.float,s.horizontal]}>
-     {action('undo','Hoàn tác',undo,false,busy||lost||!edits.past.length)}
-     {action('redo','Làm lại',redo,false,busy||lost||!edits.future.length)}
-   </View>
-   <View style={{flex:1}}/>
-   {sketch?<Pressable style={s.primary} onPress={()=>setTab(-1)}><Icon name="check" color="white"/><Text style={s.white}>Xong</Text></Pressable>:<>
-   <View style={[s.float,s.horizontal]}>
-     {action('history','Lịch sử',()=>open(4),tab===4)}
-     {width>510&&action('home','Vừa khung',()=>view('iso'))}
-   </View>
-   <Pressable accessibilityRole="button" accessibilityLabel="Nhập và xuất" style={s.primary} onPress={()=>open(7)}>
-     <Icon name="share" color="#fff" size={20}/>{!compact&&<Text style={s.white}>Xuất</Text>}
-   </Pressable></>}
- </View>
+ <TabletChrome palette={pal} project={projectName} tab={tab} flipped={flipped} open={open}
+   library={()=>void showLibrary()} undo={undo} redo={redo}
+   canUndo={!busy&&!lost&&!!edits.past.length} canRedo={!busy&&!lost&&!!edits.future.length}
+   fit={()=>view('iso')} grid={grid} toggleGrid={()=>{post({type:'grid',visible:!grid});toggleGrid(!grid)}}
+   section={cut.enabled} done={()=>setTab(-1)}/>
  {!sketch&&<>
  {(boxMode||many.length>0)&&<View style={[s.float,s.horizontal,{position:'absolute',top:70,alignSelf:'center',gap:6,padding:6,flexWrap:'wrap',maxWidth:width-40}]}>
    <Text style={[s.text,{paddingHorizontal:6}]}>{many.length?many.length+' khối đang chọn':'Kéo trên vùng vẽ để chọn khối'}</Text>
@@ -924,30 +893,13 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  </View>}
 
  {cut.enabled&&<View style={{position:'absolute',top:many.length||boxMode?128:70,alignSelf:'center'}}>{btn('Tắt mặt cắt '+['X','Y','Z'][cut.axis],()=>setCut({...cut,enabled:false}),true)}</View>}
- <View pointerEvents="box-none" style={{position:'absolute',[side.tools]:12,top:74,bottom:80,justifyContent:'center'}}>
-   <View style={[s.float,{maxHeight:'100%',padding:4}]}>
-     <ScrollView showsVerticalScrollIndicator={false} style={{flexGrow:0}}>
-     {tools.map(([icon,n])=>action(icon,tabs[n],()=>open(n),tab===n,false,true))}
-     </ScrollView>
-   </View>
- </View>
- <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,[side.tools]:12}]}>
-   {action('items','Vật thể',()=>open(5),tab===5)}
-   {action('ruler','Đo lường',()=>open(9),tab===9)}
- </View>
- <View style={[s.float,s.horizontal,{position:'absolute',bottom:14,[side.extra]:12}]}>
-   {action('fit','Góc nhìn',()=>open(8),tab===8)}
-   <Pressable accessibilityLabel="Bật hoặc tắt lưới" onPress={()=>{post({type:'grid',visible:!grid});toggleGrid(!grid)}} style={s.project}>
-     <Icon name="grid" size={20} color={grid?blue:pal.iconOff}/><Text style={s.text}>mm</Text>
-   </Pressable>
- </View>
  </>}
  {sketch&&!sketchPanel&&<View style={{position:'absolute',top:76,right:14}}>{btn('Thông số',()=>showSketchPanel(true),true)}</View>}
- {(busy||lost||current||(!bodies.length&&tab<0))&&!sketch&&width>515&&
+ {(busy||lost||current)&&!sketch&&width>515&&
    <View pointerEvents="none" style={[s.float,s.info,{maxWidth:width-292}]}>
      {busy||lost?<Text style={s.text}>{status}{initial&&progress?' '+progress+'%':''}</Text>:
        current?<Text numberOfLines={1} style={s.text}>{current.name}    ·    {volumeText(current.volumeMm3,prefs.unit)}    ·    {areaText(current.surfaceAreaMm2,prefs.unit)}</Text>:
-       <Text style={s.small}>Chọn Phác thảo hoặc Thêm để bắt đầu</Text>}
+       null}
    </View>}
  </>}
  {menu&&<Modal transparent animationType="fade" onRequestClose={()=>setMenu(null)}>
@@ -980,10 +932,10 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
      </View>
    </Pressable>
  </Modal>}
- {panel&&!bare&&<View key={tab} style={[s.float,s.panel,{width:panelWidth,maxHeight:Math.max(140,height-210)},{[right?'right':'left']:(right===flipped)&&tab!==6&&!sketch?93:12},tab===5||tab===9||tab===8?{bottom:74}:{top:74}]}>
+ {panel&&!bare&&<View key={tab} style={[s.float,s.panel,{width:panelWidth,maxHeight:Math.max(140,height-(sketch?212:168))},{[right?'right':'left']:sketch?12:62},{top:68}]}>
    <View style={s.panelHeader}>
      <Text style={s.title}>{tabs[tab]}</Text>
-     {action('close',sketch?'Ẩn thông số':'Đóng',()=>sketch?showSketchPanel(false):setTab(-1))}
+     <Pressable accessibilityRole="button" accessibilityLabel={sketch?'Ẩn thông số':'Đóng'} onPress={()=>sketch?showSketchPanel(false):setTab(-1)} style={s.action}><GlyphImage name="close" color={pal.icon} size={19}/></Pressable>
    </View>
    <ScrollView keyboardShouldPersistTaps="handled" style={{flexGrow:0}} contentContainerStyle={{padding:14,gap:12}}>
  {tab===0&&<>
@@ -1516,25 +1468,18 @@ export function CadEditor({project,close}:{project:Project;close:()=>void}){
  <Modal transparent visible={!!measuring} onRequestClose={()=>setMeasuring(null)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{measuring&&<CadNumpad title={measuring.title} unit="mm" allowNegative={false} initialValueMm={measuring.value} onCancel={()=>setMeasuring(null)} onConfirm={v=>{if(updateDraft(d=>setMeasure(d,measuring.stroke,measuring.key,v,'s'+Date.now().toString(36))))setMeasuring(null)}}/>}</ScrollView></Modal>
  <Modal transparent visible={!!sizing} onRequestClose={()=>setSizing(null)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{sizing&&<CadNumpad title={sizing.title} unit="mm" allowNegative={false} initialValueMm={sizing.value} variables={varResult.values} onCancel={()=>setSizing(null)} onConfirm={v=>{const q=sizing;setSizing(null);resizeTo(q.bodyId,q.key,v)}}/>}</ScrollView></Modal>
  <Modal transparent visible={!!pad} onRequestClose={()=>setPad(undefined)}><ScrollView style={{backgroundColor:'#0009'}} contentContainerStyle={{flexGrow:1,alignItems:'center',justifyContent:'center'}}>{pad&&<CadNumpad title={labels[pad]} unit="mm" allowNegative initialValueMm={num(pad)||0} onCancel={()=>setPad(undefined)} onConfirm={v=>{setValues({...values,[pad]:String(v)});setPad(undefined)}}/>}</ScrollView></Modal>
- </View></InkContext.Provider>
+ </View>
 }
 // Kiểu giao diện theo bảng màu; dựng sẵn cho cả hai chủ đề.
 const makeStyles=(p:Palette)=>StyleSheet.create({
  float:{backgroundColor:p.surface,borderRadius:14,borderColor:p.border,borderWidth:StyleSheet.hairlineWidth,elevation:5,shadowColor:'#475569'},
- top:{position:'absolute',left:12,right:12,top:10,flexDirection:'row',gap:10,alignItems:'center'},
  horizontal:{flexDirection:'row',alignItems:'center',paddingHorizontal:3},
  action:{width:46,height:46,justifyContent:'center',alignItems:'center',borderRadius:10},
- caption:{width:64,height:66,gap:5},captionText:{fontSize:11,fontWeight:'600',color:p.ink},
- chosen:{backgroundColor:p.chosen},pressed:{backgroundColor:p.pressed},
- project:{flexDirection:'row',alignItems:'center',paddingHorizontal:10,gap:8,minHeight:46,flexShrink:1},
- mark:{backgroundColor:blue,borderRadius:8,width:30,height:30,alignItems:'center',justifyContent:'center'},
- brand:{fontSize:17,fontWeight:'800',color:p.inkStrong},name:{flexShrink:1,maxWidth:220,fontSize:14,fontWeight:'500',color:p.inkMuted},
- primary:{backgroundColor:blue,paddingHorizontal:14,minHeight:46,flexDirection:'row',alignItems:'center',borderRadius:13,gap:7,elevation:3},
- white:{fontSize:14,color:'#fff',fontWeight:'600'},
+ pressed:{backgroundColor:p.pressed},
  info:{position:'absolute',bottom:16,alignSelf:'center',paddingVertical:12,paddingHorizontal:18},
  panel:{position:'absolute',overflow:'hidden'},panelHeader:{paddingLeft:16,paddingRight:4,borderBottomWidth:1,borderColor:p.divider,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  row:{flexDirection:'row',flexWrap:'wrap',gap:6},title:{color:p.inkStrong,fontWeight:'700',fontSize:17},small:{color:p.inkMuted,fontSize:12,lineHeight:18},text:{color:p.ink,fontSize:13,fontWeight:'500'},
- button:{backgroundColor:p.button,minHeight:44,paddingHorizontal:12,borderRadius:10,justifyContent:'center',alignItems:'center'},active:{backgroundColor:blue},
+ button:{flexDirection:'row',gap:6,backgroundColor:p.button,minHeight:44,paddingHorizontal:12,borderRadius:10,justifyContent:'center',alignItems:'center'},active:{backgroundColor:blue},
  input:{color:p.inputInk,backgroundColor:p.input,fontSize:15,padding:10,minHeight:44,borderRadius:9}
 });
 const STYLES={light:makeStyles(LIGHT),dark:makeStyles(DARK)};

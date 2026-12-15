@@ -206,7 +206,7 @@ try {
         requestRender();
       }
       if(msg.type==='grid'){plane.visible=msg.visible;requestRender()}
-      if(msg.type==='theme'&&[msg.scene,msg.gridMajor,msg.gridMinor].every(v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)))applyTheme(msg.scene,msg.gridMajor,msg.gridMinor);
+      if(msg.type==='theme'&&[msg.scene,msg.gridMajor,msg.gridMinor].every(v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v))){applyTheme(msg.scene,msg.gridMajor,msg.gridMinor);cube.place(!!msg.flipped,parseInt(msg.scene.slice(1,3),16)<128);}
       if(msg.type==='cadBoxMode'){boxMode=!!msg.enabled;box=null;frameBox.style.display='none';syncControls()}
       // Chụp ảnh thu nhỏ của dự án: vẽ ngay rồi đọc lại trong cùng lượt, không cần giữ bộ đệm vẽ.
       if(msg.type==='thumbnail'&&!lost){
