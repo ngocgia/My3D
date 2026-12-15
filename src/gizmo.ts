@@ -73,9 +73,9 @@ function measure(handle: GizmoHandle, ray: THREE.Ray, center: V3): number | null
 }
 
 // Mũi tên kéo mặt: một mũi tên theo pháp tuyến của mặt phẳng, kéo để đổi khoảng đùn hoặc dịch mặt.
-export function createPushArrow(parent: THREE.Object3D) {
+export function createPushArrow(parent: THREE.Object3D, color = '#f08a24') {
   const root = new THREE.Group(); root.visible = false; parent.add(root);
-  const mat = new THREE.MeshBasicMaterial({ color: '#f08a24', depthTest: false, transparent: true, opacity: .95 });
+  const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: .95 });
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .8, 8), mat); shaft.position.y = .4;
   const head = new THREE.Mesh(new THREE.ConeGeometry(.1, .25, 16), mat); head.position.y = .92;
   const grab = new THREE.Mesh(new THREE.CylinderGeometry(.16, .16, 1.1, 8), new THREE.MeshBasicMaterial({ visible: false })); grab.position.y = .55;
@@ -92,6 +92,7 @@ export function createPushArrow(parent: THREE.Object3D) {
       root.scale.setScalar(size); root.visible = true;
     },
     hide() { root.visible = false; drag = null; },
+    remove() { root.removeFromParent(); mat.dispose(); for (const m of [shaft, head, grab]) m.geometry.dispose(); (grab.material as THREE.Material).dispose(); },
     get dragging() { return !!drag; },
     begin(ray: THREE.Ray, offset: number): boolean {
       if (!root.visible || !new THREE.Raycaster(ray.origin, ray.direction).intersectObject(grab, false).length) return false;
