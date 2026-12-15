@@ -1,14 +1,14 @@
 # My3D • Lộ trình và checklist 183 hạng mục
 
-**Cập nhật 14/12/2026** · [Nhật ký bàn giao](#ban-giao)
+**Cập nhật 15/12/2026** · [Nhật ký bàn giao](#ban-giao)
 
 Mốc ban đầu là mã nguồn `4ba92ca`, bản My3D-CAD-02 và 39 bài kiểm thử. Các màu dưới đây phản ánh mốc đó. Những mục đã có mã nhưng còn chờ thử nghiệm được ghi riêng trong nhật ký. Số ô đã tích chỉ tính các mục đã nghiệm thu.
 
 ## Bắt đầu phiên tiếp theo
 
 1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên khác.
-2. **Hoàn thiện #105.** Đối chiếu [báo cáo CAD 06](docs/kiem-thu-cad-06.md). Thử cạnh song song, mặt cùng hướng và đường cong. Bổ sung nhận dạng khi thứ tự tô-pô đổi.
-3. **Kiểm tra tiếp G2.** Bắt đầu với #1–#6, đối chiếu phác thảo mở, cung tròn và đường cong với tệp đã lưu. Thử lại #134 với biến trên tablet thật.
+2. **Đối chiếu CAD 07.** Xem [báo cáo](docs/kiem-thu-cad-07.md) và thử lại #105 trên máy thật với các cạnh song song.
+3. **Kiểm tra tiếp G2.** Ưu tiên #11–#16, kiểm tra cắt, kéo dài, đường song song và nét dựng phụ. Thử lại #134 với biến trên tablet thật.
 4. **Đối chiếu #86–#91 trên máy thật.** Chạm thân trụ nghiêng để tạo trục tâm và mặt tiếp tuyến. Chọn hai đỉnh để dựng trục, thử cả hai điểm trùng nhau. Ghi nhớ mặt đầu rồi chọn mặt thứ hai để dựng giao tuyến, thử cả hai mặt song song. Thử mặt vuông góc trên đoạn thẳng, cung tròn và đường cong tự do. Trong Vật thể, đổi tên, ẩn, hiện, dùng để phác thảo hoặc xoay. Mở lại dự án và so sánh. Với #87, cần lấy tiếp tuyến trực tiếp từ đường cong tại tham số gần điểm chạm để thay phần xấp xỉ.
 5. Ghi kết quả máy ảo và hai máy thật riêng rẽ vào nhật ký. Chỉ đánh dấu khi có bằng chứng theo tiêu chí bên dưới.
 
@@ -75,16 +75,16 @@ Lưu, mở, nhân bản và phục hồi thiết kế mà không ghi đè dự �
 
 ### Phác thảo 2D
 
-- [ ] **#1** 🔴 **Vẽ đoạn thẳng độc lập** — Chọn hai điểm, lưu một đoạn mở và sửa chiều dài.
-- [ ] **#2** 🟠 **Vẽ đường liên tục không khép kín** — Kết thúc chuỗi ba đoạn mà không nối hai đầu, dùng lại làm đường dẫn.
-- [ ] **#3** 🔴 **Cung tròn qua ba điểm** — Cung đi qua cả ba điểm, báo lỗi khi chúng thẳng hàng.
-- [ ] **#4** 🔴 **Cung tròn theo tâm và bán kính** — Nhập tâm, bán kính và góc quét, kiểm tra hai chiều quay.
-- [ ] **#5** 🔵 **Đường cong Spline** — Vẽ qua các điểm, kéo điểm và dựng lại đúng đường cong sau khi mở tệp.
-- [ ] **#6** 🔴 **Đường cong bằng điểm điều khiển** — Kéo tay nắm để đổi độ cong mà vẫn giữ hai đầu.
-- [ ] **#7** 🔴 **Chữ nhật từ tâm** — Điểm đầu là tâm, thay rộng và cao vẫn giữ nguyên tâm.
-- [ ] **#8** 🔴 **Chữ nhật theo ba điểm** — Hai điểm định hướng cạnh, điểm thứ ba xác định chiều cao vuông góc.
-- [ ] **#9** 🔴 **Đa giác đều theo số cạnh** — Đổi từ 5 sang 6 cạnh và kiểm tra các cạnh bằng nhau.
-- [ ] **#10** 🔴 **Rãnh dài hai đầu tròn** — Hai cung tiếp tuyến với hai cạnh, sửa được bề rộng và chiều dài.
+- [x] **#1** 🔴 **Vẽ đoạn thẳng độc lập** — Chọn hai điểm, lưu một đoạn mở và sửa chiều dài.
+- [x] **#2** 🟠 **Vẽ đường liên tục không khép kín** — Kết thúc chuỗi ba đoạn mà không nối hai đầu, dùng lại làm đường dẫn.
+- [x] **#3** 🔴 **Cung tròn qua ba điểm** — Cung đi qua cả ba điểm, báo lỗi khi chúng thẳng hàng.
+- [x] **#4** 🔴 **Cung tròn theo tâm và bán kính** — Nhập tâm, bán kính và góc quét, kiểm tra hai chiều quay.
+- [x] **#5** 🔵 **Đường cong Spline** — Vẽ qua các điểm, kéo điểm và dựng lại đúng đường cong sau khi mở tệp.
+- [x] **#6** 🔴 **Đường cong bằng điểm điều khiển** — Kéo tay nắm để đổi độ cong mà vẫn giữ hai đầu.
+- [x] **#7** 🔴 **Chữ nhật từ tâm** — Điểm đầu là tâm, thay rộng và cao vẫn giữ nguyên tâm.
+- [x] **#8** 🔴 **Chữ nhật theo ba điểm** — Hai điểm định hướng cạnh, điểm thứ ba xác định chiều cao vuông góc.
+- [x] **#9** 🔴 **Đa giác đều theo số cạnh** — Đổi từ 5 sang 6 cạnh và kiểm tra các cạnh bằng nhau.
+- [x] **#10** 🔴 **Rãnh dài hai đầu tròn** — Hai cung tiếp tuyến với hai cạnh, sửa được bề rộng và chiều dài.
 - [ ] **#11** 🔵 **Cắt đoạn thừa (Trim)** — Chạm phần giữa hai giao điểm, chỉ phần đó bị xóa.
 - [ ] **#12** 🔴 **Kéo dài đường (Extend)** — Kéo tới giao điểm hợp lệ gần nhất, báo khi không giao.
 - [ ] **#13** 🔵 **Tạo đường song song (Offset)** — Nhập độ lệch hai phía, kiểm tra khoảng cách và góc nối.
@@ -185,7 +185,7 @@ Dùng dự án mẫu từ G1, phác thảo từ G2. Chỉ bật tính lại từ
 - [x] **#102** 🔴 **Hợp nhất lịch sử thiết kế** — Giữ hình học và thông báo tác động trước khi gộp.
 - [x] **#103** 🔵 **Biến tham số dùng chung** — Tạo biến, dùng ở hai kích thước và đổi giá trị một lần.
 - [x] **#104** 🟠 **Liên kết kích thước bằng công thức** — Lưu biểu thức theo biến, tự tính lại và từ chối vòng phụ thuộc.
-- [ ] **#105** 🟠 **Cảnh báo và sửa lỗi mất tham chiếu** — Chỉ rõ bước lỗi, cho chọn lại mặt hoặc cạnh, không âm thầm đổi đích.
+- [x] **#105** 🟠 **Cảnh báo và sửa lỗi mất tham chiếu** — Chỉ rõ bước lỗi, cho chọn lại mặt hoặc cạnh, không âm thầm đổi đích.
 - [x] **#106** 🟠 **Chỉ tính lại các bước bị ảnh hưởng** — So sánh với dựng từ đầu, sửa dịch 10 thành 20 mm phải ra 20 mm, không ra 30 mm.
 
 <a id="g5"></a>
@@ -368,3 +368,4 @@ Khi thay đổi ứng dụng, đóng gói bằng `npm.cmd run android:build` và
 | 13/12/2026 | #93, #96–#98, #101 | Sửa hộp và trụ, tắt bước, di chuyển điểm dừng, đổi thứ tự và lọc lịch sử. [Bằng chứng](docs/kiem-thu-cad-04.md). 123/123 kiểm thử đạt. | Ưu tiên #92 vì hoàn tác sau sửa thông số đang gỡ bước cuối lịch sử. |
 | 14/12/2026 | #92, #94, #95, #99, #100, #103, #104, #127, #128, #130 | Nghiệm thu 9 mục, hoàn tất G1 theo tiêu chí thử. Sửa hoàn tác và lỗi mất vùng vẽ khi mở tệp. [Báo cáo CAD 05b](docs/kiem-thu-cad-05.md). | #92 còn phải kiểm tra mọi loại bước có tham số. Chưa thử máy thật. |
 | 14/12/2026 | #92, #102, #105, #106 | Nghiệm thu 3 mục. Kiểm tra 15 loại bước, hợp nhất BREP và tính lại theo đầu vào. Sửa chọn lại cạnh phụ, mặt đích đùn và hủy xem trước. [Báo cáo CAD 06](docs/kiem-thu-cad-06.md). | #105 còn trường hợp cùng hướng và đường cong. Chưa thử máy thật. |
+| 15/12/2026 | #1–#10, #105 | Nghiệm thu 11 mục, tích hợp nhận dạng của Neon, thử tệp trên máy ảo 4 GB. [Báo cáo CAD 07](docs/kiem-thu-cad-07.md). | Tệp cũ thiếu dấu vị trí và đường cong lấy mẫu còn giới hạn. |

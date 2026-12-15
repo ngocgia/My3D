@@ -4,9 +4,11 @@ export type PickFilter = 'all' | 'body' | 'face' | 'edge' | 'vertex';
 export const PICK_FILTERS: readonly PickFilter[] = ['all', 'body', 'face', 'edge', 'vertex'];
 export const PICK_FILTER_LABELS: Record<PickFilter, string> = { all: 'Tất cả', body: 'Khối', face: 'Mặt', edge: 'Cạnh', vertex: 'Điểm' };
 
+import { targetSignature, type PickRefs } from './topoRef.ts';
 import type { PlaneFrame } from './cad/schema.ts';
 type V3 = [number, number, number];
 export type PickBody = {
+  boundingBox?: {min:V3;max:V3};
   bodyId: string;
   faces: { startTriangle: number; triangleCount: number; areaMm2?: number; planeFrame?: PlaneFrame }[];
   edges: { points: ArrayLike<number>; lengthMm?: number }[];
@@ -14,7 +16,7 @@ export type PickBody = {
 };
 // plane: hệ trục của mặt phẳng được chọn (để phác thảo trên mặt); point: tọa độ điểm được chọn.
 // axis: hai đầu của cạnh được chọn (để xoay quanh cạnh); bỏ qua cạnh khép kín.
-export type PickResult = { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number; plane?: PlaneFrame; point?: V3; axis?: [V3, V3] };
+export type PickResult = PickRefs & { bodyId: string; face: number; edge: number; vertex: number; length: number; area: number; plane?: PlaneFrame; point?: V3; axis?: [V3, V3] };
 
 function segmentDistance2(p: V3, pts: ArrayLike<number>, i: number): number {
   const ax = pts[i - 3], ay = pts[i - 2], az = pts[i - 1], bx = pts[i], by = pts[i + 1], bz = pts[i + 2];
@@ -44,6 +46,10 @@ export function resolvePick(body: PickBody, triangle: number, point: V3, filter:
     case 'edge': if (edge < 0) return null; result.edge = edge; break;
     case 'vertex': if (vertex < 0) return null; result.vertex = vertex; break;
     default: result.face = face; result.edge = edge;
+  }
+  if (body.boundingBox) {
+    if (result.edge >= 0) result.edgeRef = targetSignature(body, 'edge', result.edge);
+    if (result.face >= 0) result.faceRef = targetSignature(body, 'face', result.face);
   }
   result.length = body.edges[result.edge]?.lengthMm ?? 0;
   result.area = body.faces[result.face]?.areaMm2 ?? 0;

@@ -40,3 +40,7 @@ Codex đã tích hợp phần dựng phụ của Claude ở `cd3f837`. [Kết qu
 ## 14/12/2026 · CAD 06
 
 Nghiệm thu #92, #102 và #106. Sửa chọn lại và hủy ở #105, còn phân biệt cạnh song song, mặt cùng hướng và đường cong. Đạt 136/136 kiểm thử. [Báo cáo và ảnh thử](docs/kiem-thu-cad-06.md). Đã gửi Antigravity IDE yêu cầu rà soát độc lập, chưa có phản hồi mới trong ANTIGRAVITY_REVIEW.md. Lộ trình đạt 35/183.
+
+## 15/12/2026 · CAD 07
+
+Đã tích hợp topoIdentity.ts, thử #105 qua khởi động lại máy ảo và nghiệm thu #1–#10. [Báo cáo](docs/kiem-thu-cad-07.md). Lộ trình đạt 46/183. Tiếp tục kiểm tra #11–#16.

@@ -111,12 +111,7 @@ function bodyIds(v: unknown): string[] {
 }
 
 // Dấu nhận dạng cạnh hoặc mặt: chỉ nhận vectơ đơn vị hợp lệ, sai thì bỏ (không chặn mở tệp).
-function topoSig(v: unknown): { dir?: [number, number, number]; normal?: [number, number, number] } | undefined {
-  if (!isObject(v)) return undefined;
-  const r = v as Record<string, unknown>, u = (x: unknown) => Array.isArray(x) && x.length === 3 && x.every(n => typeof n === 'number' && Number.isFinite(n)) && Math.abs(Math.hypot(...(x as number[])) - 1) < 1e-6 ? x as [number, number, number] : undefined;
-  const dir = u(r.dir), normal = u(r.normal);
-  return dir || normal ? { ...(dir ? { dir } : {}), ...(normal ? { normal } : {}) } : undefined;
-}
+import { readSignature as topoSig } from './topoRef.ts';
 
 // Chuẩn hóa một bước: chỉ giữ các trường bộ dựng hình sử dụng, loại bỏ trường lạ.
 // Giữ cờ tạm tắt và điểm dừng.

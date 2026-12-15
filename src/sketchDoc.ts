@@ -19,11 +19,11 @@ export const MAX_SPLINE_POINTS = 64;
 
 // Cung qua ba điểm: tâm là giao hai trung trực; báo lỗi khi ba điểm thẳng hàng.
 export function arcThroughPoints(a: Point, b: Point, c: Point): { center: Point; radius: number; startDeg: number; sweepDeg: number } {
-  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
-  const scale = Math.max(1, ...[a, b, c].flat().map(Math.abs));
-  if (Math.abs(d) < 1e-9 * scale * scale) throw Error('Ba điểm thẳng hàng, không tạo được cung tròn.');
-  const sq = (p: Point) => p[0] * p[0] + p[1] * p[1];
-  const center: Point = [(sq(a) * (b[1] - c[1]) + sq(b) * (c[1] - a[1]) + sq(c) * (a[1] - b[1])) / d, (sq(a) * (c[0] - b[0]) + sq(b) * (a[0] - c[0]) + sq(c) * (b[0] - a[0])) / d];
+  // Tính trong hệ tọa độ tại điểm đầu để cung nhỏ ở xa gốc vẫn ổn định.
+  const x=b[0]-a[0], y=b[1]-a[1], u=c[0]-a[0], v=c[1]-a[1];
+  const d=2*(x*v-y*u), ab=x*x+y*y, ac=u*u+v*v;
+  if (Math.abs(d) <= 1e-9*Math.max(ab,ac)) throw Error('Ba điểm thẳng hàng, không tạo được cung tròn.');
+  const center:Point=[a[0]+(ab*v-ac*y)/d,a[1]+(x*ac-u*ab)/d];
   const ang = (p: Point) => Math.atan2(p[1] - center[1], p[0] - center[0]) * 180 / Math.PI;
   const norm = (x: number) => ((x % 360) + 360) % 360;
   const s0 = ang(a), toMid = norm(ang(b) - s0), toEnd = norm(ang(c) - s0);
@@ -38,7 +38,15 @@ function arcPoints(center: Point, radius: number, startDeg: number, sweepDeg: nu
 // Điểm hình học (đỉnh hoặc điểm lấy mẫu) của các loại nét dẫn xuất từ điểm định nghĩa và tham số.
 function derivedVertices(kind: StrokeKind, points: Point[], params: StrokeParams = {}): Point[] {
   switch (kind) {
-    case 'arc3': { const a = arcThroughPoints(points[0], points[1], points[2]); const out = arcPoints(a.center, a.radius, a.startDeg, a.sweepDeg); out[0] = points[0]; out[out.length - 1] = points[2]; return out; }
+    case 'arc3': {
+      const a=arcThroughPoints(points[0],points[1],points[2]);
+      const mid=Math.atan2(points[1][1]-a.center[1],points[1][0]-a.center[0])*180/Math.PI;
+      const first=((mid-a.startDeg)%360+360)%360+(a.sweepDeg<0?-360:0);
+      const left=arcPoints(a.center,a.radius,a.startDeg,first);
+      const right=arcPoints(a.center,a.radius,mid,a.sweepDeg-first);
+      left[0]=points[0];left[left.length-1]=points[1];right[right.length-1]=points[2];
+      return [...left,...right.slice(1)];
+    }
     case 'arcCenter': {
       const [c, p] = points, r = Math.hypot(p[0] - c[0], p[1] - c[1]), sweep = params.sweepDeg ?? 90;
       if (r < 1e-9) throw Error('Bán kính phải lớn hơn 0.');
@@ -229,6 +237,14 @@ export const toggleConstruction = (draft: SketchDraft, id: string) => replace(dr
   const { construction, ...rest } = s; return construction ? rest : { ...rest, construction: true };
 });
 export function strokeLength(stroke: Stroke): number {
+  if(stroke.kind==='arc3'){
+    const a=arcThroughPoints(stroke.points[0],stroke.points[1],stroke.points[2]);
+    return a.radius*Math.abs(a.sweepDeg)*Math.PI/180;
+  }
+  if(stroke.kind==='arcCenter'){
+    const [[x,y],[u,v]]=stroke.points;
+    return Math.hypot(u-x,v-y)*Math.abs(stroke.params?.sweepDeg??90)*Math.PI/180;
+  }
   const pts = strokeVertices(stroke), closed = isClosed(stroke);
   let total = 0;
   for (let i = 1; i < pts.length + (closed ? 1 : 0); i++) { const a = pts[i - 1], b = pts[i % pts.length]; total += Math.hypot(b[0] - a[0], b[1] - a[1]); }
@@ -260,6 +276,10 @@ const setParams = (draft: SketchDraft, id: string, kind: StrokeKind, change: Str
   return { ...s, params: { ...s.params, ...change } };
 });
 export const setRegularSides = (draft: SketchDraft, id: string, sides: number) => setParams(draft, id, 'regular', { sides });
+export function arcByRadius(center:Point,radius:number):Point[]{
+  if(!Number.isFinite(radius)||radius<=0||radius>LIMIT)throw Error('Bán kính phải lớn hơn 0 và không quá 100.000 mm.');
+  return [center,[center[0]+radius,center[1]]];
+}
 export const setArcSweep = (draft: SketchDraft, id: string, sweepDeg: number) => setParams(draft, id, 'arcCenter', { sweepDeg });
 // Đổi bề rộng và chiều dài tâm đến tâm của rãnh, giữ tâm thứ nhất và hướng.
 export const setSlot = (draft: SketchDraft, id: string, width: number, length: number) => replace(draft, id, s => {

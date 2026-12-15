@@ -128,3 +128,10 @@ test('Bộ nhớ đệm vô hiệu hóa phép khoét khi khối công cụ đổ
  assert.deepEqual(hot.map(b=>b.bodyId),cold.map(b=>b.bodyId));
  assert.equal(kernel.getStats().bodyCount,2);
 });
+
+import {pathOf} from '../src/sketchDoc.ts';
+test('Quét mặt cắt tròn theo đường gấp khúc ba đoạn mở đã lưu',async()=>{
+ const path=pathOf({id:'p',kind:'polyline',points:[[0,0],[0,10],[10,10],[10,20]]});
+ const body=await run({type:'sweep',outline:circle,path});
+ near(body.volumeMm3,120*Math.PI,0.001);
+});
