@@ -113,6 +113,8 @@ function bodyIds(v: unknown): string[] {
 // Dấu nhận dạng cạnh hoặc mặt: chỉ nhận vectơ đơn vị hợp lệ, sai thì bỏ (không chặn mở tệp).
 import { readSignature as topoSig } from './topoRef.ts';
 
+// Mặt phẳng tùy chỉnh, chuẩn hóa về hệ trục trực chuẩn.
+const framed = (v: unknown) => sanitizePlane(plane(v)) ?? fail('Mặt phẳng phác thảo không hợp lệ.');
 // Cạnh hoặc mặt đã chọn: chỉ số và dấu nhận dạng.
 function picked(v: unknown) {
   const r = isObject(v) ? v as Record<string, unknown> : fail('Cạnh hoặc mặt đã chọn không hợp lệ.'), ref = topoSig(r.ref);
@@ -228,15 +230,27 @@ function sanitizeStepBody(raw: unknown): Step {
       if (!Array.isArray(s.sections) || s.sections.length < 2 || s.sections.length > 12) fail('Số mặt cắt không hợp lệ.');
       const sections = (s.sections as unknown[]).map(sec => {
         if (!isObject(sec)) fail('Mặt cắt không hợp lệ.');
-        return { outline: outline((sec as Record<string, unknown>).outline), z: num((sec as Record<string, unknown>).z, 'Cao độ mặt cắt') };
+        const r = sec as Record<string, unknown>;
+        return { outline: outline(r.outline), z: num(r.z, 'Cao độ mặt cắt'), ...(r.plane !== undefined ? { plane: framed(r.plane) } : {}) };
       });
       return { ...head, type: 'loft', sections, ruled: bool(s.ruled, 'Kiểu nối'), ...options(s) };
     }
     case 'sweep': {
+      if (s.edges !== undefined) {
+        const e = isObject(s.edges) ? s.edges as Record<string, unknown> : fail('Chuỗi cạnh dẫn không hợp lệ.');
+        if (!Array.isArray(e.items) || !e.items.length || e.items.length > 64) fail('Chuỗi cạnh dẫn phải có từ 1 đến 64 cạnh.');
+        return { ...head, type: 'sweep', outline: outline(s.outline), path: [], edges: { bodyId: id(e.bodyId, 'Vật thể chứa đường dẫn'), items: (e.items as unknown[]).map(picked) }, ...options(s) };
+      }
       const path = points(s.path, 'Đường dẫn', 64);
       if (path.length < 2) fail('Đường dẫn cần ít nhất hai điểm.');
-      return { ...head, type: 'sweep', outline: outline(s.outline), path, ...options(s) };
+      if (s.curve !== undefined && s.curve !== 'arc' && s.curve !== 'spline') fail('Loại đường dẫn không hợp lệ.');
+      if (s.curve === 'arc' && path.length !== 3) fail('Cung dẫn cần đúng ba điểm.');
+      return { ...head, type: 'sweep', outline: outline(s.outline), path, ...(s.curve ? { curve: s.curve as 'arc' | 'spline' } : {}), ...options(s) };
     }
+    case 'helix':
+      return { ...head, type: 'helix', outline: outline(s.outline), pitch: positive(s.pitch, 'Bước xoắn'), turns: positive(s.turns, 'Số vòng'), ...(s.left === true ? { left: true } : {}), ...(s.plane !== undefined ? { plane: framed(s.plane) } : {}), ...options(s) };
+    case 'thread':
+      return { ...head, type: 'thread', bodyId: id(s.bodyId, 'Vật thể'), ...picked(s), value: positive(s.value, 'Chiều dài ren'), pitch: positive(s.pitch, 'Bước ren'), depth: positive(s.depth, 'Chiều sâu ren'), ...(s.left === true ? { left: true } : {}), ...(s.flip === true ? { flip: true } : {}) };
     case 'import': {
       if (!['step', 'brep', 'stl'].includes(s.format as string)) fail('Định dạng dữ liệu nhập không hợp lệ.');
       if (!Array.isArray(s.chunks) || !s.chunks.length || s.chunks.length > 64) fail('Dữ liệu nhập không đầy đủ.');
@@ -287,8 +301,9 @@ export function checkReferences(steps: Step[]): void {
       case 'mirror': s.bodyIds.forEach(b => need(b, i)); if (!s.mergeResult) s.bodyIds.forEach((_, k) => add(s.id + ':body:' + k)); break;
       case 'patternLinear': case 'patternCircular': s.bodyIds.forEach(b => need(b, i)); prefixes.add(s.id + ':body:'); break;
       case 'splitBody': need(s.bodyId, i); drop(s.bodyId); add(s.id + ':body:0'); if (s.keepBoth) add(s.id + ':body:1'); break;
-      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': need(s.bodyId, i); break;
-      case 'extrude': case 'revolve': case 'loft': case 'sweep':
+      case 'fillet': case 'chamfer': case 'shell': case 'offsetFace': case 'draft': case 'removeFace': case 'hole': case 'thread': need(s.bodyId, i); break;
+      case 'extrude': case 'revolve': case 'loft': case 'sweep': case 'helix':
+        if (s.type === 'sweep' && s.edges) need(s.edges.bodyId, i);
         if (s.type === 'extrude' && s.until) need(s.until.bodyId, i);
         if ((s.mode ?? 'new') === 'new') prefixes.add(s.id + ':body:');
         else { if (!s.target) fail('Bước ' + (i + 1) + ' thiếu vật thể đích.'); need(s.target!, i); }

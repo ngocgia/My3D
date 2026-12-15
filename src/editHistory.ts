@@ -25,8 +25,9 @@ function chain(run: Step[], bodyId: string): Step[] {
     if (!modifiedBodies(step).some(id => needed.has(id)) && ![...needed].some(id => creates(step, id))) continue;
     result.push(step);
     if (step.type === 'primitive' || step.type === 'import') continue;
-    if (['extrude','revolve','loft','sweep'].includes(step.type) && !modifiedBodies(step).length) {
+    if (['extrude','revolve','loft','sweep','helix'].includes(step.type) && !modifiedBodies(step).length) {
       if ('until' in step && step.until) needed.add(step.until.bodyId);
+      if ('edges' in step && step.edges) needed.add(step.edges.bodyId);
       continue;
     }
     for (const id of readsOf(step)) needed.add(id);

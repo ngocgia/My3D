@@ -1,6 +1,6 @@
 import type {Profile} from '../profiles.ts';
 import { isSimilarity } from '../transformMath.ts';
-import { OcctKernel, TransitionMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
+import { OcctKernel, TransitionMode, SweepMode, type ShapeHandle, type OcctModuleFactory, type Vec3 as OcctVec3 } from 'occt-wasm';
 import createOcctWasm from 'occt-wasm/dist/occt-wasm.js';
 import type { BrepKernel, BrepKernelCapabilities, TopologyMesh, ProjectedDrawing2D } from '../cad/kernelInterface.ts';
 import type { CadFeature, PlaneFrame, TopoRef, Vec3 } from '../cad/schema.ts';
@@ -334,11 +334,7 @@ export class OcctAdapter implements BrepKernel {
     return this.run('tìm chuỗi cạnh tiếp tuyến', () => {
       const edges = [...this.body(bodyId).entities.values()].filter(e => e.kind === 'edge').sort((a, b) => a.index - b.index);
       if (!edges[edgeIndex]) fail('Không còn cạnh đã chọn.');
-      // Mỗi đầu cạnh: vị trí và hướng đi vào trong cạnh.
-      const ends = edges.map(({ handle }) => {
-        const { first, last } = this.k.curveData(handle);
-        return [[first, 1], [last, -1]].map(([t, sign]) => ({ at: tuple(this.k.curvePointAtParam(handle, t)), into: mul(tuple(this.k.curveTangent(handle, t)), sign) }));
-      });
+      const ends = edges.map(({ handle }) => this.edgeEnds(handle));
       const chain = [edgeIndex], limit = Math.cos(radians(0.5));
       for (const current of chain) for (const a of ends[current]) ends.forEach((other, index) => {
         if (chain.includes(index)) return;
@@ -425,22 +421,111 @@ export class OcctAdapter implements BrepKernel {
     return this.run('tách khối', scope => { const frame = this.frame(params.plane); const source = this.body(params.bodyId).handle; const positiveHalf = scope.own(this.k.halfSpace(occt(frame.origin), occt(frame.z))); const shapes = [scope.own(this.k.common(source, positiveHalf))]; if (params.keepBoth) shapes.push(scope.own(this.k.cut(source, positiveHalf)));
       if (shapes.some(shape => !this.k.subShapeCount(shape, 'solid'))) fail('Mặt phẳng không cắt qua vật thể để tạo các phần đặc.'); return this.commit(shapes.map((handle, index) => ({ id: `${params.id}:body:${index}`, handle })), scope, [params.bodyId]); });
   }
-  async sweep(params: Feature<'sweep'>, profile?:Profile, path?:Vec3[]):Promise<TopologyMesh[]>{
+  // Hai đầu của một cạnh: vị trí và hướng đi vào trong cạnh.
+  private edgeEnds(handle:ShapeHandle){
+    const {first,last}=this.k.curveData(handle);
+    return ([[first,1],[last,-1]] as const).map(([t,sign])=>({at:tuple(this.k.curvePointAtParam(handle,t)),into:mul(tuple(this.k.curveTangent(handle,t)),sign)}));
+  }
+  // Xếp các cạnh thành một chuỗi nối đuôi nhau; báo khi chuỗi bị đứt hoặc rẽ nhánh.
+  private orderChain(handles:ShapeHandle[]){
+    const list=handles.map(handle=>({handle,ends:this.edgeEnds(handle)}));
+    const same=(a:Vec3,b:Vec3)=>Math.hypot(...add(a,mul(b,-1)))<1e-5;
+    const degree=(at:Vec3)=>list.reduce((n,e)=>n+e.ends.filter(x=>same(x.at,at)).length,0);
+    if(list.some(e=>e.ends.some(x=>degree(x.at)>2)))fail('Các cạnh đã chọn rẽ nhánh, không tạo thành một đường dẫn.');
+    const open=list.flatMap(e=>e.ends.map((x,i)=>({e,i}))).find(({e,i})=>degree(e.ends[i].at)===1);
+    const start=open??{e:list[0],i:0},ordered=[start.e.handle],rest=new Set(list);rest.delete(start.e);
+    let tail=start.e.ends[1-start.i].at;
+    while(rest.size){
+      const next=[...rest].find(e=>e.ends.some(x=>same(x.at,tail)));
+      if(!next)return fail('Chuỗi cạnh bị đứt. Hãy chọn các cạnh nối tiếp nhau.');
+      rest.delete(next);ordered.push(next.handle);
+      tail=next.ends[same(next.ends[0].at,tail)?1:0].at;
+    }
+    return {edges:ordered,start:start.e.ends[start.i]};
+  }
+  // curve: đường dẫn cong trơn (cung qua ba điểm hoặc đường cong qua mọi điểm); edges: đường dẫn là chuỗi cạnh vật thể.
+  async sweep(params: Feature<'sweep'>, profile?:Profile, path?:Vec3[], curve?:'arc'|'spline', spineEdges?:TopoRef[]):Promise<TopologyMesh[]>{
     if(!profile||!path)return fail('Hãy chọn biên dạng và đường dẫn.','INVALID_INPUT');
     return this.run('quét theo đường dẫn',scope=>{
-      if(path.length<2||path.length>64||profile.holes.length)fail('Cần đường dẫn từ 2 đến 64 điểm và biên dạng không có lỗ.');
-      const edges=path.slice(1).map((q,i)=>{
-        const p=vector(path[i]);vector(q);
-        if(Math.hypot(...add(p,mul(q,-1)))<1e-6)fail('Hai điểm liên tiếp trên đường dẫn bị trùng.');
-        return scope.own(this.k.makeLineEdge(occt(p),occt(q)));
-      });
-      const normal=normalize(add(path[1],mul(path[0],-1)));
+      if(profile.holes.length)fail('Hãy chọn biên dạng không có lỗ.');
+      let edges:ShapeHandle[],origin:Vec3,direction:Vec3;
+      if(spineEdges){
+        if(!spineEdges.length||spineEdges.length>64)fail('Cần từ 1 đến 64 cạnh làm đường dẫn.');
+        const chain=this.orderChain(this.sameBody(spineEdges,'edge').handles);
+        edges=chain.edges;origin=chain.start.at;direction=chain.start.into;
+      }else{
+        if(path.length<2||path.length>64)fail('Cần đường dẫn từ 2 đến 64 điểm.');
+        path.forEach((q,i)=>{vector(q);if(i&&Math.hypot(...add(path[i-1],mul(q,-1)))<1e-6)fail('Hai điểm liên tiếp trên đường dẫn bị trùng.')});
+        if(curve==='arc'&&path.length!==3)fail('Cung tròn cần đúng ba điểm.');
+        edges=curve==='arc'?[scope.own(this.k.makeArcEdge(occt(path[0]),occt(path[1]),occt(path[2])))]
+          :curve==='spline'?[scope.own(this.k.interpolatePoints(path.map(occt),false))]
+          :path.slice(1).map((q,i)=>scope.own(this.k.makeLineEdge(occt(path[i]),occt(q))));
+        origin=path[0];
+        direction=curve?this.edgeEnds(edges[0])[0].into:add(path[1],mul(path[0],-1));
+      }
+      const normal=normalize(direction);
       const xAxis:Vec3=Math.abs(normal[0])>.98?[0,1,0]:[1,0,0];
-      const wire=this.sectionWire(profile,{origin:path[0],normal,xAxis},scope);
+      const wire=this.sectionWire(profile,{origin,normal,xAxis},scope);
       const spine=scope.own(this.k.makeWire(edges));
       const solid=scope.own(this.k.sweep(wire,spine,TransitionMode.RightCorner));
       if(!this.k.subShapeCount(solid,'solid'))fail('Đường dẫn không tạo được khối kín.');
       return this.modelingResults(params,[solid],scope);
+    });
+  }
+  // Quay tạo hình xoắn ốc: biên dạng nằm trên mặt chứa trục, vừa quay vừa tiến một bước mỗi vòng.
+  async helix(params:Feature<'revolve'>,plane:PlaneFrame,profile:Profile,pitch:number,turns:number,left:boolean):Promise<TopologyMesh[]>{
+    return this.run('quay xoắn ốc',scope=>{
+      positive(pitch,'Bước xoắn');positive(turns,'Số vòng');if(turns>60)fail('Số vòng xoắn tối đa là 60.');
+      if(profile.holes.length)fail('Hãy chọn biên dạng không có lỗ.');
+      const us=profile.oval?[profile.centroid.x-profile.oval.rx]:profile.outer.map(p=>p.x);
+      const vs=profile.oval?[profile.centroid.y-profile.oval.ry,profile.centroid.y+profile.oval.ry]:profile.outer.map(p=>p.y);
+      if(Math.min(...us)<=1e-6)fail('Biên dạng phải nằm hẳn về phía X dương, không chạm trục quay.');
+      if(pitch<=Math.max(...vs)-Math.min(...vs)+1e-6)fail('Bước xoắn phải lớn hơn chiều cao biên dạng để các vòng không chồng lên nhau.');
+      const solid=this.helixSolid(this.sectionWire(profile,plane,scope),this.frame(plane),profile.centroid.x,profile.centroid.y,pitch,turns,left,scope);
+      return this.modelingResults(params,[solid],scope);
+    });
+  }
+  // Trục xoắn là trục Y của mặt chứa biên dạng. Chiều trái dựng bằng cách lấy đối xứng qua chính mặt đó.
+  private helixSolid(section:ShapeHandle,frame:{origin:Vec3;x:Vec3;y:Vec3;z:Vec3},radius:number,start:number,pitch:number,turns:number,left:boolean,scope:Scope){
+    // Đường xoắn của nhân xuất phát tại hướng X do nhân tự chọn, nên dựng quanh trục Z chuẩn rồi đưa về đúng hệ trục.
+    const raw=scope.own(this.k.makeHelixWire(occt([0,0,0]),occt([0,0,1]),pitch,pitch*turns,radius));
+    const o=add(frame.origin,mul(frame.y,start)),side=cross(frame.y,frame.x);
+    const spine=scope.own(this.k.transform(raw,[frame.x[0],side[0],frame.y[0],o[0],frame.x[1],side[1],frame.y[1],o[1],frame.x[2],side[2],frame.y[2],o[2]]));
+    let solid=scope.own(this.k.sweepOriented(section,spine,SweepMode.FixedUp,occt(frame.y)));
+    if(!this.k.subShapeCount(solid,'solid')||!this.k.isValid(solid))fail('Không tạo được khối xoắn kín. Hãy tăng bước hoặc thu nhỏ biên dạng.');
+    if(left)solid=scope.own(this.k.mirror(solid,occt(frame.origin),occt(frame.z)));
+    return solid;
+  }
+  // Cắt ren tam giác 60° trên mặt trụ. from, to: khoảng ren dọc trục, dao không cắt ra ngoài khoảng này; inner: ren trong lỗ.
+  // Ren bắt đầu và kết thúc đột ngột tại hai mút, chưa có đoạn thoát dao.
+  async thread(params:{bodyId:string;axis:{origin:Vec3;direction:Vec3};radius:number;inner:boolean;from:number;to:number;pitch:number;depth:number;left:boolean}):Promise<TopologyMesh>{
+    return this.run('tạo ren',scope=>{
+      const {pitch,depth,radius,inner}=params;positive(pitch,'Bước ren');positive(depth,'Chiều sâu ren');
+      const length=params.to-params.from,turns=length/pitch+2;
+      if(!(turns>=2.5))fail('Chiều dài ren phải từ nửa bước trở lên.');
+      if(turns>62)fail('Ren tối đa 60 vòng để phù hợp với thiết bị. Hãy tăng bước hoặc giảm chiều dài.');
+      const slope=Math.tan(Math.PI/6),clear=pitch*.02,mouth=pitch*7/16,root=mouth-depth*slope;
+      if(root<pitch*.02)fail('Ren quá sâu so với bước. Chiều sâu tối đa khoảng 0,72 lần bước.');
+      if(!inner&&depth>=radius*.9)fail('Ren quá sâu so với bán kính trụ.');
+      const y=normalize(params.axis.direction),x=normalize(Math.abs(y[0])<.9?add([1,0,0],mul(y,-y[0])):add([0,1,0],mul(y,-y[1]))),z=cross(x,y);
+      const origin=vector(params.axis.origin),out=inner?1:-1,source=this.body(params.bodyId).handle;
+      const before=Math.abs(this.k.getVolume(source)),solids=this.k.subShapeCount(source,'solid');
+      // Thể tích rãnh tính theo tiết diện và trọng tâm, dùng để phát hiện phép trừ của nhân trả về kết quả sai.
+      const centroid=depth*(mouth+2*root)/(3*(mouth+root)),expected=(mouth+root)*depth*2*Math.PI*(radius+out*centroid)*length/pitch;
+      const slab=scope.own(this.k.extrude(scope.own(this.k.makeFace(scope.own(this.k.makeWire([scope.own(this.k.makeCircleEdge(occt(add(origin,mul(y,params.from))),occt(y),radius+depth+pitch))])))),...mul(y,length)));
+      for(const angle of [0,1.1,2.3]){
+        const u=add(mul(x,Math.cos(angle)),mul(z,Math.sin(angle))),frame={origin,x:u,y,z:cross(u,y)};
+        const at=(r:number,h:number)=>occt(add(origin,add(mul(u,radius+r),mul(y,params.from-pitch+h))));
+        const corners=[at(-out*clear,-mouth-clear*slope),at(-out*clear,mouth+clear*slope),at(out*depth,root),at(out*depth,-root)];
+        const section=scope.own(this.k.makeWire(corners.map((p,i)=>scope.own(this.k.makeLineEdge(p,corners[(i+1)%4])))));
+        const tool=scope.own(this.k.common(this.helixSolid(section,frame,radius,params.from-pitch,pitch,turns,params.left,scope),slab));
+        const shape=scope.own(this.k.cut(source,tool)),removed=before-Math.abs(this.k.getVolume(shape));
+        if(this.k.subShapeCount(shape,'solid')!==solids||!this.k.isValid(shape)||removed<expected*.01)continue;
+        // Mặt trụ có rãnh hoặc lỗ cắt ngang thì thể tích lệch công thức, khi đó đối chiếu với phần giao của dao và vật thể.
+        if(Math.abs(removed/expected-1)>.03&&Math.abs(Math.abs(this.k.getVolume(scope.own(this.k.common(source,tool))))-removed)>removed*.01)continue;
+        return this.commit([{id:params.bodyId,handle:shape}],scope)[0];
+      }
+      return fail('Không cắt được ren trên mặt trụ này. Hãy đổi bước, chiều sâu hoặc chiều dài ren.');
     });
   }
   async loft(params:Feature<'loft'>, sections?:{plane:PlaneFrame;profile:Profile}[],ruled=false):Promise<TopologyMesh[]>{
