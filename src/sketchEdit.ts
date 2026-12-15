@@ -1,6 +1,6 @@
 // Công cụ sửa nét phác thảo: cắt đoạn thừa, kéo dài, tạo đường song song, đối xứng và sao chép theo dãy.
-// Giao điểm được tính trên đoạn thẳng và đường tròn chính xác; cung, rãnh và elip của nét khác
-// được dùng dưới dạng đa giác lấy mẫu khi làm nét cắt.
+// Tính giao trực tiếp với đoạn thẳng, đường tròn và cung. Các nét cong khác dùng mẫu.
+import { dragPoint } from './sketchConstraints.ts';
 import type { Point } from './profiles.ts';
 import { addStroke, arcThroughPoints, isClosed, MAX_STROKES, removeStroke, strokeVertices, validateStroke, type SketchDraft, type Stroke } from './sketchDoc.ts';
 
@@ -33,17 +33,30 @@ function lineSeg(p: Point, q: Point, [a, b]: Seg): number | null {
 // Giao của đường thẳng p→q với đường tròn, trả các tham số t.
 function lineCircle(p: Point, q: Point, c: Point, r: number): number[] {
   const dx = q[0] - p[0], dy = q[1] - p[1], fx = p[0] - c[0], fy = p[1] - c[1];
-  const a = dx * dx + dy * dy, b = 2 * (fx * dx + fy * dy), k = fx * fx + fy * fy - r * r, disc = b * b - 4 * a * k;
-  if (a < EPS || disc < 0) return [];
-  const s = Math.sqrt(disc);
-  return disc < EPS ? [-b / (2 * a)] : [(-b - s) / (2 * a), (-b + s) / (2 * a)];
+  const length = Math.hypot(dx, dy);
+  if (length <= EPS) return [];
+  const ux = dx / length, uy = dy / length;
+  const along = -(fx * ux + fy * uy), across = Math.abs(fx * uy - fy * ux);
+  if (across > r + EPS) return [];
+  const half = Math.sqrt(Math.max(0, (r - across) * (r + across)));
+  return half <= EPS ? [along / length] : [(along - half) / length, (along + half) / length];
 }
 const circleOf = (s: Stroke) => ({ c: s.points[0], r: dist(s.points[0], s.points[1]) });
-// Tham số giao của đường p→q với mọi nét khác (đường tròn tính chính xác, nét khác theo đoạn).
+function onArc(arc: NonNullable<ReturnType<typeof arcOf>>, point: Point) {
+  const delta = norm360(angleOf(arc.c, point) - arc.start);
+  return delta <= arc.sweep + 1e-8 || 360 - delta < 1e-8;
+}
+// Chỉ nhận giao điểm thuộc phần cung thật sự được vẽ.
 function cuts(draft: SketchDraft, p: Point, q: Point, skip: (s: Stroke, seg: number) => boolean): number[] {
   const out: number[] = [];
   for (const s of draft.strokes) {
     if (s.kind === 'circle') { if (!skip(s, -1)) out.push(...lineCircle(p, q, circleOf(s).c, circleOf(s).r)); continue; }
+    const arc = arcOf(s);
+    if (arc) {
+      if (!skip(s, -1)) for (const t of lineCircle(p, q, arc.c, arc.r))
+        if (onArc(arc, lerp(p, q, t))) out.push(t);
+      continue;
+    }
     segmentsOf(s).forEach((seg, i) => { if (skip(s, i)) return; const t = lineSeg(p, q, seg); if (t !== null) out.push(t); });
   }
   return out;
@@ -53,16 +66,21 @@ function circleCuts(draft: SketchDraft, self: string, c: Point, r: number): numb
   const out: number[] = [];
   for (const s of draft.strokes) {
     if (s.id === self) continue;
-    if (s.kind === 'circle') {
-      const o = circleOf(s), d = dist(c, o.c);
+    const arc = arcOf(s);
+    const o = s.kind === 'circle' ? circleOf(s) : arc;
+    if (o) {
+      const d = dist(c, o.c);
       if (d < EPS || d > r + o.r || d < Math.abs(r - o.r)) continue;
       const a = (r * r - o.r * o.r + d * d) / (2 * d), base = angleOf(c, o.c), h = Math.acos(Math.max(-1, Math.min(1, a / r))) * 180 / Math.PI;
-      out.push(norm360(base + h), norm360(base - h));
+      for (const angle of [base + h, base - h])
+        if (!arc || onArc(arc, onCircle(c, r, angle))) out.push(norm360(angle));
       continue;
     }
     for (const [a, b] of segmentsOf(s)) for (const t of lineCircle(a, b, c, r)) if (t >= -1e-9 && t <= 1 + 1e-9) out.push(norm360(angleOf(c, lerp(a, b, t))));
   }
-  return out;
+  const sorted = out.sort((a,b)=>a-b).filter((a,i,list)=>i===0 || a-list[i-1]>1e-7);
+  if (sorted.length>1 && sorted[0]+360-sorted[sorted.length-1]<1e-7) sorted.pop();
+  return sorted;
 }
 
 function replaceWith(draft: SketchDraft, old: Stroke, pieces: Omit<Stroke, 'id'>[], newId: (i: number) => string): SketchDraft {
@@ -97,12 +115,15 @@ export function trimAt(draft: SketchDraft, at: Point, radius: number, newId: (i:
   const hit = strokeAt(draft, at, radius);
   if (!hit) throw Error('Chạm gần một nét để cắt.');
   const s = hit.stroke;
+  if (draft.locked?.some(key=>key.startsWith(s.id+':')))
+    throw Error('Nét có điểm đang khóa. Mở khóa trước khi cắt.');
   const chain = chainOf(s);
   if (chain) {
     const { pts, closed } = chain, n = pts.length, i = hit.segment, a = pts[i], b = pts[(i + 1) % n];
     const t = projectT(a, b, at);
     const ts = cuts(draft, a, b, (o, k) => o.id === s.id && (k === i || (CHAIN.includes(s.kind) || POLY.includes(s.kind)) && isNeighbour(k, i, n, closed)))
       .filter(x => x > 1e-7 && x < 1 - 1e-7);
+    if (ts.some(x => Math.abs(x-t)<EPS)) throw Error('Chạm vào phần cần cắt, tránh đúng giao điểm.');
     const lo = Math.max(0, ...ts.filter(x => x < t)), hi = Math.min(1, ...ts.filter(x => x > t));
     if (!ts.length && n === 2 && !closed) return removeStroke(draft, s.id);
     const pieces: Point[][] = [];
@@ -121,6 +142,7 @@ export function trimAt(draft: SketchDraft, at: Point, radius: number, newId: (i:
     const { c, r } = circleOf(s), angles = circleCuts(draft, s.id, c, r);
     if (angles.length < 2) return removeStroke(draft, s.id);
     const ta = norm360(angleOf(c, at));
+    if (angles.some(a=>Math.min(norm360(a-ta),norm360(ta-a))<1e-7)) throw Error('Chạm vào phần cần cắt, tránh đúng giao điểm.');
     const above = Math.min(...angles.map(x => norm360(x - ta)).filter(x => x > 1e-7)), below = Math.min(...angles.map(x => norm360(ta - x)).filter(x => x > 1e-7));
     const start = ta + above, sweep = 360 - above - below;
     return replaceWith(draft, s, sweep > 1e-6 ? [arcStroke(c, r, start, sweep)] : [], newId);
@@ -131,6 +153,7 @@ export function trimAt(draft: SketchDraft, at: Point, radius: number, newId: (i:
     if (phi > arc.sweep) throw Error('Chạm vào phần cung cần cắt.');
     const inner = circleCuts(draft, s.id, arc.c, arc.r).map(x => norm360(x - arc.start)).filter(x => x > 1e-7 && x < arc.sweep - 1e-7);
     if (!inner.length) return removeStroke(draft, s.id);
+    if (inner.some(x=>Math.abs(x-phi)<1e-7)) throw Error('Chạm vào phần cần cắt, tránh đúng giao điểm.');
     const lo = Math.max(0, ...inner.filter(x => x < phi)), hi = Math.min(arc.sweep, ...inner.filter(x => x > phi));
     const pieces: Omit<Stroke, 'id'>[] = [];
     if (lo > 1e-6) pieces.push(arcStroke(arc.c, arc.r, arc.start, lo));
@@ -161,7 +184,7 @@ export function strokeAt(draft: SketchDraft, at: Point, radius: number): { strok
     const c = s.kind === 'circle' ? circleOf(s) : arcOf(s);
     if (c) {
       const arc = arcOf(s);
-      if (arc && norm360(angleOf(arc.c, at) - arc.start) > arc.sweep) continue;
+      if (arc && !onArc(arc, at)) continue;
       const x = Math.abs(dist(c.c, at) - c.r);
       if (x <= d) { d = x; best = { stroke: s, segment: -1 }; }
       continue;
@@ -182,7 +205,12 @@ export function extendAt(draft: SketchDraft, at: Point, radius: number): SketchD
   if (!ts.length) throw Error('Không có nét nào phía trước để kéo dài tới.');
   const end = lerp(p, q, Math.min(...ts));
   if (dist(q, end) > LIMIT) throw Error('Điểm kéo dài quá xa.');
-  const points = s.points.map((x, i) => (atEnd ? i === n - 1 : i === 0) ? end : x);
+  const index = atEnd ? n - 1 : 0;
+  const key = s.id + ':' + index;
+  if (draft.locked?.includes(key)) throw Error('Điểm đang khóa. Mở khóa để kéo dài.');
+  if (end.some(v=>!Number.isFinite(v)||Math.abs(v)>LIMIT)) throw Error('Điểm kéo dài vượt giới hạn tọa độ.');
+  if (draft.constraints?.length) return dragPoint(draft,key,end);
+  const points = s.points.map((x, i) => i === index ? end : x);
   return { ...draft, strokes: draft.strokes.map(x => x.id === s.id ? { ...x, points } : x) };
 }
 
@@ -209,7 +237,11 @@ function offsetOne(s: Stroke, d: number): Omit<Stroke, 'id'> {
   if (arc) {
     // Cung lệch theo bán kính, giữ tâm và góc quét; lệch dương là ra ngoài.
     if (arc.r + d <= 1e-6) throw Error('Độ lệch vào trong lớn hơn bán kính cung.');
-    return arcStroke(arc.c, arc.r + d, arc.start, arc.sweep);
+    const reverse = s.kind === 'arcCenter'
+      ? (s.params?.sweepDeg ?? 90) < 0
+      : arcThroughPoints(s.points[0], s.points[1], s.points[2]).sweepDeg < 0;
+    return reverse ? arcStroke(arc.c, arc.r+d, arc.start+arc.sweep, -arc.sweep)
+      : arcStroke(arc.c, arc.r+d, arc.start, arc.sweep);
   }
   const chain = chainOf(s);
   if (!chain) throw Error('Chưa tạo đường song song cho elip, rãnh và đường cong spline.');
@@ -230,6 +262,12 @@ function offsetOne(s: Stroke, d: number): Omit<Stroke, 'id'> {
     if (!closed && i === 0) out.push(lines[0][0]);
     else if (!closed && i === n - 1) out.push(lines[m - 1][1]);
     else out.push(join(lines[(i - 1 + m) % m], lines[i % m]));
+  }
+  // Khi một cạnh co hết rồi đảo hướng, đường lệch đã vượt qua tâm hoặc góc lõm.
+  for (let i=0; i<m; i++) {
+    const j=(i+1)%n, dx=pts[j][0]-pts[i][0], dy=pts[j][1]-pts[i][1];
+    if ((out[j][0]-out[i][0])*dx + (out[j][1]-out[i][1])*dy <= EPS*Math.hypot(dx,dy))
+      throw Error('Độ lệch quá lớn, cạnh bị co hết hoặc đảo hướng.');
   }
   const kind = closed ? 'polygon' : s.kind === 'line' ? 'line' : 'polyline';
   const stroke = { id: 'tam', kind, points: out } as Stroke;
@@ -263,7 +301,7 @@ export function mirrorStrokes(draft: SketchDraft, ids: string[], axis: Seg, newI
 // Sao chép theo dãy: count bản tính cả nét gốc, mỗi bản dời thêm (dx, dy); không nhân đôi nét gốc.
 export function patternStrokes(draft: SketchDraft, ids: string[], count: number, dx: number, dy: number, newId: (copy: number, i: number) => string): SketchDraft {
   if (!Number.isInteger(count) || count < 2 || count > 64) throw Error('Số lượng phải từ 2 đến 64.');
-  if (![dx, dy].every(Number.isFinite) || Math.hypot(dx, dy) < 1e-9 || Math.abs(dx) * count > LIMIT || Math.abs(dy) * count > LIMIT) throw Error('Bước dãy phải khác 0 và nằm trong giới hạn.');
+  if (![dx, dy].every(Number.isFinite) || Math.hypot(dx, dy) < 1e-9 || Math.abs(dx) > LIMIT || Math.abs(dy) > LIMIT) throw Error('Bước dãy phải khác 0 và nằm trong giới hạn.');
   const strokes = ids.map(id => draft.strokes.find(s => s.id === id));
   if (!strokes.length || strokes.some(s => !s)) throw Error('Chọn nét cần sao chép.');
   if (draft.strokes.length + strokes.length * (count - 1) > MAX_STROKES) throw Error('Dãy vượt giới hạn ' + MAX_STROKES + ' nét.');

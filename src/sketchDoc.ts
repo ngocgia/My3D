@@ -257,7 +257,8 @@ export const setLineLength = (draft: SketchDraft, id: string, length: number) =>
   const [[x, y], [u, v]] = s.points, d = Math.hypot(u - x, v - y);
   return { ...s, points: [[x, y], [x + (u - x) / d * length, y + (v - y) / d * length]] };
 });
-export const isClosed = (stroke: Stroke) => !OPEN_KINDS.includes(stroke.kind);
+export const isClosedKind = (kind: StrokeKind) => !OPEN_KINDS.includes(kind);
+export const isClosed = (stroke: Stroke) => isClosedKind(stroke.kind);
 const BASIC: StrokeKind[] = ['polygon', 'rectangle', 'circle', 'ellipse'];
 export const strokeVertices = (stroke: Stroke): Point[] => BASIC.includes(stroke.kind) ? outlinePoints({ kind: stroke.kind as Shape2D, points: stroke.points }) : derivedVertices(stroke.kind, stroke.points, stroke.params);
 // Nét kín không phải dựng phụ dùng làm biên dạng đùn; nét mở dùng làm đường dẫn quét.

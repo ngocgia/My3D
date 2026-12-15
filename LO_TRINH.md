@@ -8,7 +8,7 @@ Mốc ban đầu là mã nguồn `4ba92ca`, bản My3D-CAD-02 và 39 bài kiểm
 
 1. Đọc [quy ước](AGENTS.md), [phân công](COORDINATION.md) và [trạng thái](CODEX_STATUS.md). Chạy `git status --short` và `node scripts/kiem-tra-lo-trinh.mjs`. Giữ nguyên các tệp đang làm dở của bên khác.
 2. **Đối chiếu CAD 07.** Xem [báo cáo](docs/kiem-thu-cad-07.md) và thử lại #105 trên máy thật với các cạnh song song.
-3. **Kiểm tra tiếp G2.** Ưu tiên #11–#16, kiểm tra cắt, kéo dài, đường song song và nét dựng phụ. Thử lại #134 với biến trên tablet thật.
+3. **Kiểm tra tiếp G2.** Ưu tiên #17–#24, bắt đầu từ lưu phác thảo độc lập và kéo đỉnh. Xem [báo cáo CAD 08](docs/kiem-thu-cad-08.md). Thử lại #134 với biến trên tablet thật.
 4. **Đối chiếu #86–#91 trên máy thật.** Chạm thân trụ nghiêng để tạo trục tâm và mặt tiếp tuyến. Chọn hai đỉnh để dựng trục, thử cả hai điểm trùng nhau. Ghi nhớ mặt đầu rồi chọn mặt thứ hai để dựng giao tuyến, thử cả hai mặt song song. Thử mặt vuông góc trên đoạn thẳng, cung tròn và đường cong tự do. Trong Vật thể, đổi tên, ẩn, hiện, dùng để phác thảo hoặc xoay. Mở lại dự án và so sánh. Với #87, cần lấy tiếp tuyến trực tiếp từ đường cong tại tham số gần điểm chạm để thay phần xấp xỉ.
 5. Ghi kết quả máy ảo và hai máy thật riêng rẽ vào nhật ký. Chỉ đánh dấu khi có bằng chứng theo tiêu chí bên dưới.
 
@@ -85,12 +85,12 @@ Lưu, mở, nhân bản và phục hồi thiết kế mà không ghi đè dự �
 - [x] **#8** 🔴 **Chữ nhật theo ba điểm** — Hai điểm định hướng cạnh, điểm thứ ba xác định chiều cao vuông góc.
 - [x] **#9** 🔴 **Đa giác đều theo số cạnh** — Đổi từ 5 sang 6 cạnh và kiểm tra các cạnh bằng nhau.
 - [x] **#10** 🔴 **Rãnh dài hai đầu tròn** — Hai cung tiếp tuyến với hai cạnh, sửa được bề rộng và chiều dài.
-- [ ] **#11** 🔵 **Cắt đoạn thừa (Trim)** — Chạm phần giữa hai giao điểm, chỉ phần đó bị xóa.
-- [ ] **#12** 🔴 **Kéo dài đường (Extend)** — Kéo tới giao điểm hợp lệ gần nhất, báo khi không giao.
-- [ ] **#13** 🔵 **Tạo đường song song (Offset)** — Nhập độ lệch hai phía, kiểm tra khoảng cách và góc nối.
-- [ ] **#14** 🔵 **Đối xứng phác thảo** — Chọn trục và phản chiếu các nét, giữ đúng khoảng cách đến trục.
-- [ ] **#15** 🔴 **Sao chép phác thảo theo dãy** — Đổi số lượng và bước, không nhân đôi nét gốc.
-- [ ] **#16** 🔴 **Đường dựng phụ** — Bật tắt tính chất dựng phụ, nét phụ không chia vùng đùn.
+- [x] **#11** 🔵 **Cắt đoạn thừa (Trim)** — Chạm phần giữa hai giao điểm, chỉ phần đó bị xóa.
+- [x] **#12** 🔴 **Kéo dài đường (Extend)** — Kéo tới giao điểm hợp lệ gần nhất, báo khi không giao.
+- [x] **#13** 🔵 **Tạo đường song song (Offset)** — Nhập độ lệch hai phía, kiểm tra khoảng cách và góc nối.
+- [x] **#14** 🔵 **Đối xứng phác thảo** — Chọn trục và phản chiếu các nét, giữ đúng khoảng cách đến trục.
+- [x] **#15** 🔴 **Sao chép phác thảo theo dãy** — Đổi số lượng và bước, không nhân đôi nét gốc.
+- [x] **#16** 🔴 **Đường dựng phụ** — Bật tắt tính chất dựng phụ, nét phụ không chia vùng đùn.
 - [ ] **#17** 🔴 **Chiếu cạnh 3D lên mặt phẳng** — Chọn cạnh và mặt phẳng, dùng nét chiếu để dựng hình mới.
 - [ ] **#18** 🔴 **Phác thảo trên mặt vật thể** — Vẽ trên mặt nghiêng, đùn theo đúng pháp tuyến của mặt.
 - [ ] **#19** 🔴 **Phác thảo trên mặt phẳng tùy chỉnh** — Lưu hệ trục cục bộ, mở lại vẫn đúng hướng và vị trí.
@@ -369,3 +369,4 @@ Khi thay đổi ứng dụng, đóng gói bằng `npm.cmd run android:build` và
 | 14/12/2026 | #92, #94, #95, #99, #100, #103, #104, #127, #128, #130 | Nghiệm thu 9 mục, hoàn tất G1 theo tiêu chí thử. Sửa hoàn tác và lỗi mất vùng vẽ khi mở tệp. [Báo cáo CAD 05b](docs/kiem-thu-cad-05.md). | #92 còn phải kiểm tra mọi loại bước có tham số. Chưa thử máy thật. |
 | 14/12/2026 | #92, #102, #105, #106 | Nghiệm thu 3 mục. Kiểm tra 15 loại bước, hợp nhất BREP và tính lại theo đầu vào. Sửa chọn lại cạnh phụ, mặt đích đùn và hủy xem trước. [Báo cáo CAD 06](docs/kiem-thu-cad-06.md). | #105 còn trường hợp cùng hướng và đường cong. Chưa thử máy thật. |
 | 15/12/2026 | #1–#10, #105 | Nghiệm thu 11 mục, tích hợp nhận dạng của Neon, thử tệp trên máy ảo 4 GB. [Báo cáo CAD 07](docs/kiem-thu-cad-07.md). | Tệp cũ thiếu dấu vị trí và đường cong lấy mẫu còn giới hạn. |
+| 15/12/2026 | #11–#16 | Đạt sáu thao tác sửa nét trên máy ảo 4 GB, 154 bài kiểm thử đạt. [Báo cáo CAD 08](docs/kiem-thu-cad-08.md). | Cần thử trên máy thật. Elip và đường cong tự do còn dùng lấy mẫu. |

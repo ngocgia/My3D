@@ -3,7 +3,7 @@ import {Pressable, Text, View, type GestureResponderEvent} from 'react-native';
 import {createEmptySketch, snapSketchPoint} from './cad/sketch';
 import {type Point} from './profiles';
 import {anchorOf, elementAt, linePoints, pointOf, CONSTRAINT_SYMBOLS, type SketchElement} from './sketchConstraints';
-import {isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
+import {isClosedKind, isClosed, nearestHandle, strokeVertices, previewVertices, type SketchDraft, type StrokeKind, type StrokeParams} from './sketchDoc';
 
 type Props = {
   focusId?: string | null;
@@ -35,7 +35,7 @@ function Segment({a, b, ox, oy, unit, color, width = 3}: {a: Point; b: Point; ox
     transform: [{rotate: Math.atan2(a[1] - b[1], b[0] - a[0]) + 'rad'}], backgroundColor: color}} />;
 }
 export function SketchPad({focusId, points, add, kind, params, path, draft, selected, onSelect, onMove, constrain, tapTool, highlight, onFreehand}: Props) {
-  const closedKind = !['line', 'polyline', 'arc3', 'arcCenter'].includes(kind);
+  const closedKind = isClosedKind(kind);
   const vertices = path ? points : previewVertices(kind, points, params);
   const [{width, height}, resize] = useState({width: 0, height: 0});
   const [step, setStep] = useState(5);

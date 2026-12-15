@@ -44,3 +44,7 @@ Nghiệm thu #92, #102 và #106. Sửa chọn lại và hủy ở #105, còn ph�
 ## 15/12/2026 · CAD 07
 
 Đã tích hợp topoIdentity.ts, thử #105 qua khởi động lại máy ảo và nghiệm thu #1–#10. [Báo cáo](docs/kiem-thu-cad-07.md). Lộ trình đạt 46/183. Tiếp tục kiểm tra #11–#16.
+
+## 15/12/2026 · CAD 08
+
+Đã nghiệm thu #11–#16 trên máy ảo 4 GB. [Báo cáo và bằng chứng](docs/kiem-thu-cad-08.md). Tiến độ 52/183. Tiếp tục #17–#24, ưu tiên #23 và #20.

@@ -1,3 +1,4 @@
+import {isClosedKind} from '../src/sketchDoc.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addStroke, emptyDraft, strokeVertices } from '../src/sketchDoc.ts';
@@ -97,4 +98,90 @@ test('đối xứng qua trục giữ khoảng cách và sao chép theo dãy khô
   assert.equal(pat.strokes.filter(s => JSON.stringify(s.points[0]) === '[2,0]').length, 1);
   assert.throws(() => patternStrokes(d, ['p'], 1, 10, 0, () => 'x'), /Số lượng/);
   assert.throws(() => patternStrokes(d, ['p'], 3, 0, 0, () => 'x'), /Bước/);
+});
+
+import {toggleConstruction, pathOf} from '../src/sketchDoc.ts';
+import {regionsOf} from '../src/sketchRegions.ts';
+import {parseMy3dFile,serializeCadDocument} from '../src/cadFile.ts';
+
+test('Cắt và kéo dài tới giao điểm thật của cung, bỏ qua nửa vòng không vẽ',()=>{
+  const arc={id:'a',kind:'arcCenter',points:[[10,0],[15,0]],params:{sweepDeg:180}};
+  const line={id:'h',kind:'line',points:[[0,3],[20,3]]};
+  const trimmed=trimAt(draftOf(line,arc),[10,3],0.1,ids('c'));
+  nearPt(trimmed.strokes[1].points[1],[6,3],1e-9);
+  nearPt(trimmed.strokes[2].points[0],[14,3],1e-9);
+  const start={...line,points:[[0,3],[2,3]]};
+  const hit=extendAt(draftOf(start,arc),[2,3],0.1);
+  nearPt(hit.strokes[0].points[1],[6,3],1e-9);
+  assert.throws(()=>extendAt(draftOf(start,{...arc,params:{sweepDeg:-180}}),[2,3],0.1),/Không có nét/);
+  const arc3={id:'b',kind:'arc3',points:[[15,0],[10,5],[5,0]]};
+  nearPt(extendAt(draftOf(start,arc3),[2,3],0.1).strokes[0].points[1],[6,3],1e-9);
+});
+
+test('Đường tròn cắt bởi cung, không tính phần kéo dài ngoài góc quét',()=>{
+  const ring={id:'c',kind:'circle',points:[[0,0],[5,0]]};
+  const arc={id:'a',kind:'arcCenter',points:[[6,0],[6,5]],params:{sweepDeg:180}};
+  const cut=trimAt(draftOf(ring,arc),[5,0],0.1,ids('t')).strokes.at(-1);
+  nearPt(pathOf(cut)[0],[3,4],1e-9);
+  nearPt(pathOf(cut).at(-1),[3,-4],1e-9);
+  assert.equal(trimAt(draftOf(ring,{...arc,params:{sweepDeg:-180}}),[5,0],0.1,ids('x')).strokes.length,1);
+});
+
+test('Giữ dữ liệu khi chạm đúng giao điểm, khi đầu bị khóa hoặc khi vượt giới hạn',()=>{
+  const line={id:'a',kind:'line',points:[[0,0],[4,0]]};
+  const wall={id:'b',kind:'line',points:[[8,-3],[8,3]]};
+  const locked={...draftOf(line,wall),locked:['a:1']};
+  assert.throws(()=>extendAt(locked,[4,0],0.1),/khóa/);
+  assert.throws(()=>trimAt(locked,[2,0],0.1,ids('t')),/khóa/);
+  assert.throws(()=>trimAt(draftOf({...line,points:[[0,0],[10,0]]},wall),[8,0],0.1,ids('t')),/giao điểm/);
+  assert.throws(()=>extendAt(draftOf({...line,points:[[99998,0],[99999,0]]},{id:'o',kind:'circle',points:[[99999,0],[99995,0]]}),[99999,0],0.1),/giới hạn/);
+  assert.deepEqual(locked.strokes[0].points,[[0,0],[4,0]]);
+});
+
+test('Đường song song giữ chiều cung và từ chối đa giác co qua tâm',()=>{
+  const arc={id:'a',kind:'arcCenter',points:[[0,0],[5,0]],params:{sweepDeg:-90}};
+  const both=offsetStroke(draftOf(arc),'a',2,true,ids('b'));
+  for(const [i,r] of [[1,7],[2,3]]){
+    nearPt(pathOf(both.strokes[i])[0],[r,0]);
+    nearPt(pathOf(both.strokes[i]).at(-1),[0,-r]);
+    assert.equal(both.strokes[i].params.sweepDeg,-90);
+  }
+  const square=draftOf({id:'p',kind:'polygon',points:[[0,0],[10,0],[10,10],[0,10]]});
+  assert.throws(()=>offsetStroke(square,'p',6,true,ids('o')),/Độ lệch/);
+  assert.equal(square.strokes.length,1);
+});
+
+test('Dãy và đối xứng giữ tính dựng phụ sau mở tệp, bật lại mới tạo vùng',()=>{
+  const circle={id:'c',kind:'circle',points:[[2,3],[3,3]]};
+  const draft=toggleConstruction(draftOf(circle),'c');
+  const reflected=mirrorStrokes(draft,['c'],[[0,0],[1,1]],ids('m'));
+  nearPt(reflected.strokes[1].points[0],[3,2]);
+  const copies=patternStrokes(reflected,['c'],3,5,6,(i,j)=>'p'+i+'_'+j);
+  const loaded=parseMy3dFile(serializeCadDocument({name:'Dựng phụ',unit:'mm',steps:[],sketch:copies})).document.sketch;
+  assert.equal(loaded.strokes.length,4);
+  assert.ok(loaded.strokes.every(s=>s.construction));
+  nearPt(loaded.strokes.at(-1).points[0],[12,15]);
+  assert.equal(regionsOf(loaded).length,0);
+  assert.equal(regionsOf(toggleConstruction(loaded,'c')).length,1);
+  const far=patternStrokes(draft,['c'],2,60000,0,()=> 'xa');
+  nearPt(far.strokes[1].points[0],[60002,3]);
+});
+
+test('Nét xem trước chỉ khép kín khi loại nét yêu cầu',()=>{
+  for(const kind of ['spline','bezier','arcCenter','line'])assert.equal(isClosedKind(kind),false);
+  for(const kind of ['circle','polygon'])assert.equal(isClosedKind(kind),true);
+});
+
+test('Đối xứng cung dựng phụ qua trục xiên đổi dấu góc quét',()=>{
+  const arc={id:'a',kind:'arcCenter',points:[[10,0],[15,0]],params:{sweepDeg:90},construction:true};
+  const result=mirrorStrokes(draftOf(arc),['a'],[[0,0],[10,10]],ids('m'));
+  assert.equal(result.strokes.length,2);
+  const copy=result.strokes[1];
+  assert.equal(copy.kind,'arcCenter');
+  assert.equal(copy.construction,true);
+  assert.equal(copy.params.sweepDeg,-90);
+  nearPt(copy.points[0],[0,10],1e-12);
+  nearPt(copy.points[1],[0,15],1e-12);
+  assert.equal(pathOf(copy),null);
+  nearPt(strokeVertices(copy).at(-1),[5,10]);
 });
